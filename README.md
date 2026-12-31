@@ -1,8 +1,11 @@
-# Mic Keys
+<p align="center"><img src="docs/icon.png" width="96" alt="The Mic Keys icon: a Mic Air transmitter on a coral tile"></p>
+<h1 align="center">Mic Keys</h1>
 
 Turns the button on an Insta360 wireless microphone into keyboard shortcuts on Windows. Press it
 once to start Windows voice typing, press it twice with a pause between for Enter, or bind each
 gesture to any shortcut you like.
+
+<p align="center"><img src="docs/screenshots/listening.png" width="480" alt="The Mic Keys window, listening to an Insta360 Mic Air"></p>
 
 It is written in [Blood](https://github.com/anomalyco/blood) with Blood's `ui` toolkit, and is
 modelled on [Vibe Mic 3](https://github.com/JosssphZhou/dji-vibe-mic), which does the same for
@@ -27,6 +30,11 @@ Plug in the receiver and start the app. The panel at the top shows the transmitt
 microphone that is connected, names it, and says whether the app is listening. The button of the
 transmitter in the picture goes in with every press of the real one, and the line beside it says
 what that press sent.
+
+<p align="center"><img src="docs/models.png" width="720" alt="The app's drawings of the Mic Air, Mic Pro and Mic transmitters"></p>
+
+These are the pictures the app draws for each model. Only the Mic Air has been tried with a real
+device; see [Limits](#limits).
 
 | Press the button | Default shortcut | What that does |
 |---|---|---|
@@ -58,6 +66,10 @@ That leaves a choice, made with **Act on every press at once**:
 - **Pause between presses** is the longest gap that still joins presses into one gesture, from
   0.4 to 2.5 s.
 - **Pause** gives the button back to Windows, where it raises the volume.
+
+| Recording a shortcut | Just after two presses | Paused |
+|---|---|---|
+| <img src="docs/screenshots/recording.png" width="270" alt="The One press shortcut waiting for keys"> | <img src="docs/screenshots/gesture.png" width="270" alt="The window after two presses sent Enter"> | <img src="docs/screenshots/paused.png" width="270" alt="The window while paused"> |
 
 Closing the window keeps the app running in the tray. Click the tray icon to open the window
 again, or right-click it to pause or quit.
