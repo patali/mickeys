@@ -1,0 +1,66 @@
+namespace mickeys
+
+test "the defaults are Win+H, Enter and Ctrl+Z" {
+    let s = Settings {}
+    assert s.listening && s.window_ms == WINDOW_DEFAULT_MS && !s.instant
+    assert s.bindings[0].shortcut.label() == "Win + H"
+    assert s.bindings[1].shortcut.label() == "Enter"
+    assert s.bindings[2].shortcut.label() == "Ctrl + Z"
+    // Three presses start switched off, so two presses fire on the second click.
+    assert s.bindings[0].enabled && s.bindings[1].enabled && !s.bindings[2].enabled
+    assert s.longest() == 2
+}
+
+test "settings survive a round trip through the file format" {
+    let s = Settings {}
+    s.listening = false
+    s.window_ms = 600
+    s.instant = true
+    s.bindings[0] = Binding { shortcut: Shortcut { mods: MOD_CTRL | MOD_WIN }, hold: true }
+    s.bindings[1].enabled = false
+    s.bindings[2].enabled = true
+    assert Settings.from_json(s.to_json()) == s
+}
+
+test "a binding survives packing into an integer" {
+    for b in (Settings {}).bindings {
+        assert Binding.unpack(b.pack()) == b
+    }
+    let odd = Binding { enabled: false, shortcut: Shortcut { mods: 15, vk: 0xDE }, hold: true }
+    assert Binding.unpack(odd.pack()) == odd
+}
+
+test "the longest gesture in use ignores switched-off and empty bindings" {
+    let s = Settings {}
+    s.bindings[2].enabled = true
+    assert s.longest() == 3
+    s.bindings[2].enabled = false
+    assert s.longest() == 2
+    s.bindings[1].shortcut = Shortcut {}
+    assert s.longest() == 1
+    s.bindings[0].enabled = false
+    assert s.longest() == 1
+    s.bindings[2].enabled = true
+    assert s.longest() == 3
+}
+
+test "a damaged file switches every gesture off" {
+    let broken = Settings.from_json("{ not json")
+    assert !broken.bindings[0].enabled && !broken.bindings[1].enabled && !broken.bindings[2].enabled
+    assert broken.bindings[0].shortcut == (Settings {}).bindings[0].shortcut
+
+    let unknown = Settings.from_json("{\"single\": \"hyper+q\", \"double\": \"enter\", \"triple\": \"ctrl+z\"}")
+    assert !unknown.bindings[1].enabled
+
+    let clash = Settings.from_json("{\"single\": \"enter\", \"double\": \"enter\", \"triple\": \"ctrl+z\"}")
+    assert !clash.bindings[0].enabled && !clash.bindings[2].enabled
+}
+
+test "the click window is kept inside its limits and duplicates are noticed" {
+    let s = Settings.from_json("{\"window_ms\": 5, \"single\": \"win+h\", \"double\": \"enter\", \"triple\": \"ctrl+z\"}")
+    assert s.window_ms == WINDOW_MIN_MS && s.bindings[0].enabled
+    let slow = Settings.from_json("{\"window_ms\": 99999, \"single\": \"win+h\", \"double\": \"enter\", \"triple\": \"ctrl+z\"}")
+    assert slow.window_ms == WINDOW_MAX_MS
+    assert s.is_taken(0, Shortcut { vk: 0x0D })
+    assert !s.is_taken(1, Shortcut { vk: 0x0D })
+}

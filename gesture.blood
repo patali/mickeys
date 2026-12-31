@@ -1,0 +1,69 @@
+/// Turns button clicks into gestures by counting clicks that arrive within a window of each other.
+///
+/// The transmitter keeps quick double and triple presses for itself: a quick double press switches
+/// its own mode and sends no click. Presses with a pause between them each arrive as one click,
+/// so the gestures here are presses spaced apart, and the window is correspondingly long. In
+/// testing, no two clicks ever arrived less than 0.8 s apart.
+///
+/// There are two ways to count. `click` waits until a run of presses is over and reports the one
+/// gesture it made, which costs a wait after every press. `step` reports a gesture for every
+/// press as it arrives, so nothing waits, but two presses also do what one press does.
+namespace mickeys
+
+/// Gestures are numbered by their click count minus one.
+pub const GESTURE_COUNT: u64 = 3
+pub const GESTURE_NAMES: [str; 3] = ["One press", "Two presses", "Three presses"]
+
+/// A run of clicks that has not been decided yet. Times are monotonic milliseconds.
+@derive(Copy, Eq, Show)
+pub struct Presses {
+    priv count: u64 = 0
+    priv deadline: u64 = 0
+}
+
+/// Records a click. `most` is the click count of the longest gesture in use: reaching it
+/// decides the run at once, so with only single presses in use there is no waiting at all.
+/// Returns the finished gesture, or `.None` while a longer one is still possible.
+pub fn Presses.click(mut p: Presses, now: u64, window: u64, most: u64) -> Option<u64> {
+    p.count += 1
+    if p.count >= std.num.clamp(most, 1, GESTURE_COUNT) {
+        let done = std.num.min(p.count, GESTURE_COUNT) - 1
+        p.count = 0
+        return .Some(done)
+    }
+    p.deadline = now + window
+    .None
+}
+
+/// Records a click when every press is acted on as it arrives. The first click of a run is one
+/// press, the next one inside the window is two presses, and so on up to `most`, after which the
+/// next click starts a new run. Returns the gesture this click made.
+pub fn Presses.step(mut p: Presses, now: u64, window: u64, most: u64) -> u64 {
+    if p.count > 0 && now >= p.deadline { p.count = 0 }
+    p.count += 1
+    let done = std.num.min(p.count, GESTURE_COUNT) - 1
+    if p.count >= std.num.clamp(most, 1, GESTURE_COUNT) {
+        p.count = 0
+    } else {
+        p.deadline = now + window
+    }
+    done
+}
+
+/// Decides a waiting run once its window has passed.
+pub fn Presses.expire(mut p: Presses, now: u64) -> Option<u64> {
+    if p.count == 0 || now < p.deadline { return .None }
+    let done = p.count - 1
+    p.count = 0
+    .Some(done)
+}
+
+pub fn Presses.is_waiting(p: Presses) -> bool { p.count > 0 }
+
+/// Milliseconds until a waiting run is decided.
+pub fn Presses.remaining(p: Presses, now: u64) -> u64 {
+    if p.count == 0 || now >= p.deadline { 0 } else { p.deadline - now }
+}
+
+/// Forgets a waiting run without acting on it.
+pub fn Presses.reset(mut p: Presses) { p.count = 0 }

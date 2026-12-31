@@ -1,0 +1,39 @@
+namespace mickeys
+
+test "the toolkit's modifier names map to the Windows keys" {
+    assert mods_from(ui.Mods { cmd: true }) == MOD_CTRL
+    assert mods_from(ui.Mods { opt: true }) == MOD_ALT
+    assert mods_from(ui.Mods { shift: true }) == MOD_SHIFT
+    assert mods_from(ui.Mods { ctrl: true }) == MOD_WIN
+    assert mods_from(ui.Mods { cmd: true, ctrl: true }) == MOD_CTRL | MOD_WIN
+    assert mods_from(ui.Mods {}) == 0
+}
+
+test "recorded keys become shortcuts" {
+    assert shortcut_from_key(.Char { ch: 'z' }, ui.Mods { cmd: true }) == .Some(Shortcut { mods: MOD_CTRL, vk: 0x5A })
+    assert shortcut_from_key(.Char { ch: 'H' }, ui.Mods { ctrl: true }) == .Some(Shortcut { mods: MOD_WIN, vk: 0x48 })
+    assert shortcut_from_key(.Enter, ui.Mods {}) == .Some(Shortcut { vk: 0x0D })
+    assert shortcut_from_key(.F { n: 5 }, ui.Mods { shift: true }) == .Some(Shortcut { mods: MOD_SHIFT, vk: 0x74 })
+    assert shortcut_from_key(.PageDown, ui.Mods {}) == .Some(Shortcut { vk: 0x22 })
+    assert shortcut_from_key(.Hotkey { id: 3 }, ui.Mods {}) == .None
+    assert shortcut_from_key(.Char { ch: 0x20AC }, ui.Mods {}) == .None
+}
+
+test "typed characters become shortcuts for the key that types them" {
+    assert shortcut_from_text("a", ui.Mods {}) == .Some(Shortcut { vk: 0x41 })
+    assert shortcut_from_text("7", ui.Mods {}) == .Some(Shortcut { vk: 0x37 })
+    assert shortcut_from_text("?", ui.Mods { shift: true }) == .Some(Shortcut { mods: MOD_SHIFT, vk: 0xBF })
+    assert shortcut_from_text("ab", ui.Mods {}) == .None
+    assert shortcut_from_text("", ui.Mods {}) == .None
+}
+
+test "every key the recorder produces can be named and sent" {
+    for ch in 0x20..0x7Fu32 {
+        let vk = char_vk(ch)
+        assert vk != 0
+        assert Shortcut { vk }.is_valid()
+    }
+    for n in 1..25u8 {
+        assert Shortcut { vk: key_vk(.F { n }) }.is_valid()
+    }
+}

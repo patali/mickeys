@@ -1,0 +1,193 @@
+/// The tray icon. It runs on its own thread, so its menu never holds up the input thread.
+namespace mickeys
+
+/// The hidden window that owns the icon. A second copy of the app finds it by this title.
+pub const TRAY_WINDOW: str = "MicKeysTray"
+
+/// What Windows sends the tray window when the icon is clicked.
+const TRAY_CALLBACK: u32 = 0x8010
+/// What a second copy of the app posts to the tray window to bring the first one forward.
+pub const SHOW_WINDOW: u32 = 0x8011
+/// The window procedure hands both on to its own thread as this message, with the original in `wparam`.
+const TRAY_FORWARD: u32 = 0x8012
+/// Thread message from the window: `wparam` is whether the app is listening.
+const CMD_TRAY_STATE: u32 = 0x8013
+/// Windows broadcasts this when the taskbar restarts and every icon has to be added again.
+const TASKBAR_CREATED: str = "TaskbarCreated"
+
+const TRAY_ICON_SIZE: u64 = 32
+const ICON_DATA_SIZE: u64 = 976
+const MENU_OPEN: i32 = 1
+const MENU_TOGGLE: i32 = 2
+const MENU_QUIT: i32 = 3
+
+/// The tray window's procedure. It keeps no state: it forwards what matters to the thread that
+/// owns the window as a thread message, which that thread's loop picks up.
+@c_fn("mickeys_tray_proc")
+pub fn tray_proc(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> i64 needs { Win } {
+    let forward = message == TRAY_CALLBACK || message == SHOW_WINDOW
+    if !forward && message >= 0xC000 {
+        let name = std.sys.utf8_to_utf16_nul(TASKBAR_CREATED)
+        forward = message == Win.register_window_message_w(name)
+    }
+    if forward {
+        let kind: u64 = if message >= 0xC000 { 0 } else { message.to_u64() }
+        let _ = Win.post_thread_message_w(Win.get_current_thread_id(), TRAY_FORWARD, kind, lparam)
+        return 0
+    }
+    Win.def_window_proc_w(hwnd, message, wparam, lparam)
+}
+
+@target(os: "windows")
+priv shareable extern service TraySym {
+    @c_symbol("mickeys_tray_proc")
+    fn proc() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i64>;
+}
+
+priv fn make_icon(on: bool) -> u64 needs { Win } {
+    let pixels = icon_pixels(TRAY_ICON_SIZE, on)
+    let mask: Vec<u8> = Vec.filled(TRAY_ICON_SIZE * TRAY_ICON_SIZE / 8, 0)
+    Win.create_icon(0, TRAY_ICON_SIZE.to_i32(), TRAY_ICON_SIZE.to_i32(), 1, 32, mask, pixels)
+}
+
+/// A `NOTIFYICONDATAW` for the app's one icon.
+priv fn icon_data(hwnd: u64, icon: u64, tip: str) -> Vec<u8> {
+    let data: Vec<u8> = Vec.filled(ICON_DATA_SIZE, 0)
+    put_u32(mut data, 0, ICON_DATA_SIZE.to_u32())
+    put_u64(mut data, 8, hwnd)
+    put_u32(mut data, 16, 1)
+    put_u32(mut data, 20, NIF_MESSAGE | NIF_ICON | NIF_TIP)
+    put_u32(mut data, 24, TRAY_CALLBACK)
+    put_u64(mut data, 32, icon)
+    let wide = std.sys.utf8_to_utf16_nul(tip)
+    for i in 0..std.num.min(wide.len(), 127) { put_u16(mut data, 40 + 2 * i, wide[i]) }
+    data
+}
+
+@derive(Copy)
+priv struct Tray {
+    hwnd: u64 = 0
+    on_icon: u64 = 0
+    off_icon: u64 = 0
+    listening: bool = true
+    added: bool = false
+}
+
+priv fn report(t: Tray, events: std.sync.Channel<Stamped>, event: Event) needs { Win } {
+    let _ = events.send(Stamped { at: Win.get_tick_count64(), event })
+    Win.wake_ui()
+}
+
+/// Adds the icon, or updates it when it is already there.
+priv fn show_icon(mut t: Tray) needs { Win } {
+    let icon = if t.listening { t.on_icon } else { t.off_icon }
+    let tip = if t.listening { "Mic Keys: listening" } else { "Mic Keys: paused" }
+    let data = icon_data(t.hwnd, icon, tip)
+    if t.added {
+        let _ = Win.shell_notify_icon_w(NIM_MODIFY, data)
+    } else {
+        t.added = Win.shell_notify_icon_w(NIM_ADD, data) != 0
+    }
+}
+
+priv fn add_item(menu: u64, flags: u32, id: i32, text: str) needs { Win } {
+    let wide = std.sys.utf8_to_utf16_nul(text)
+    let _ = Win.append_menu_w(menu, flags, id.to_u64(), wide)
+}
+
+priv fn show_menu(t: Tray, events: std.sync.Channel<Stamped>) needs { Win } {
+    let menu = Win.create_popup_menu()
+    if menu == 0 { return }
+    add_item(menu, MF_STRING, MENU_OPEN, "Open Mic Keys")
+    add_item(menu, MF_STRING, MENU_TOGGLE, if t.listening { "Pause" } else { "Start listening" })
+    add_item(menu, MF_SEPARATOR, 0, "")
+    add_item(menu, MF_STRING, MENU_QUIT, "Quit")
+    let at = ScreenPoint {}
+    let _ = Win.get_cursor_pos(mut at)
+    // A menu only closes on a click elsewhere when its owner is the foreground window.
+    let _ = Win.set_foreground_window(t.hwnd)
+    let picked = Win.track_popup_menu(menu, TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD, at.x, at.y, 0, t.hwnd, 0)
+    let _ = Win.destroy_menu(menu)
+    if picked == MENU_OPEN { report(t, events, .Tray { action: .Open }) }
+    if picked == MENU_TOGGLE { report(t, events, .Tray { action: .ToggleListening }) }
+    if picked == MENU_QUIT { report(t, events, .Tray { action: .Quit }) }
+}
+
+priv fn on_forward(mut t: Tray, events: std.sync.Channel<Stamped>, msg: WinMsg) needs { Win } {
+    if msg.wparam == 0 {
+        // The taskbar restarted and forgot the icon.
+        t.added = false
+        show_icon(mut t)
+    } else if msg.wparam == SHOW_WINDOW.to_u64() {
+        report(t, events, .Tray { action: .Open })
+    } else {
+        let what = msg.lparam & 0xFFFF
+        if what == WM_LBUTTONUP || what == WM_LBUTTONDBLCLK { report(t, events, .Tray { action: .Open }) }
+        if what == WM_RBUTTONUP || what == WM_CONTEXTMENU { show_menu(t, events) }
+    }
+}
+
+/// Runs until the thread receives `WM_QUIT`. `thread` is set once commands can be posted.
+pub fn run_tray(events: std.sync.Channel<Stamped>, thread: std.sync.Atomic<u32>) needs { Win, TraySym } {
+    let t = Tray {}
+    let msg = WinMsg {}
+    let _ = Win.peek_message_w(mut msg, 0, 0, 0, 0)
+    let class = std.sys.utf8_to_utf16_nul("STATIC")
+    let title = std.sys.utf8_to_utf16_nul(TRAY_WINDOW)
+    t.hwnd = Win.create_window_ex_w(WS_EX_TOOLWINDOW, class, title, WS_POPUP, 0, 0, 0, 0, 0, 0, 0, 0)
+    if t.hwnd != 0 {
+        let _ = Win.set_window_long_ptr_w(t.hwnd, GWLP_WNDPROC, TraySym.proc().raw())
+        t.on_icon = make_icon(true)
+        t.off_icon = make_icon(false)
+        show_icon(mut t)
+    }
+    thread.store(Win.get_current_thread_id(), .Release)
+    report(t, events, .TrayReady { ok: t.added })
+
+    let quit = false
+    while !quit {
+        let _ = Win.msg_wait(0, 0, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        while Win.peek_message_w(mut msg, 0, 0, 0, PM_REMOVE) != 0 {
+            if msg.message == WM_QUIT {
+                quit = true
+                break
+            }
+            if msg.hwnd == 0 && msg.message == TRAY_FORWARD {
+                on_forward(mut t, events, msg)
+            } else if msg.hwnd == 0 && msg.message == CMD_TRAY_STATE {
+                t.listening = msg.wparam != 0
+                show_icon(mut t)
+            }
+            let _ = Win.dispatch_message_w(msg)
+        }
+    }
+    if t.added {
+        let _ = Win.shell_notify_icon_w(NIM_DELETE, icon_data(t.hwnd, 0, ""))
+    }
+    if t.on_icon != 0 {
+        let _ = Win.destroy_icon(t.on_icon)
+    }
+    if t.off_icon != 0 {
+        let _ = Win.destroy_icon(t.off_icon)
+    }
+    if t.hwnd != 0 {
+        let _ = Win.destroy_window(t.hwnd)
+    }
+}
+
+/// Tells the tray thread whether the app is listening, which picks the icon and menu wording.
+pub fn push_tray_state(thread: u32, listening: bool) needs { Win } {
+    let _ = Win.post_thread_message_w(thread, CMD_TRAY_STATE, if listening { 1 } else { 0 }, 0)
+}
+
+/// Brings an already running copy of the app forward. Returns false when there is none.
+pub fn show_running_copy() -> bool needs { Win } {
+    let class = std.sys.utf8_to_utf16_nul("STATIC")
+    let title = std.sys.utf8_to_utf16_nul(TRAY_WINDOW)
+    let other = Win.find_window_ex_w(0, 0, .Some(class), .Some(title))
+    if other == 0 { return false }
+    let owner: u32 = 0
+    let _ = Win.get_window_thread_process_id(other, mut owner)
+    let _ = Win.allow_set_foreground_window(owner)
+    Win.post_message_w(other, SHOW_WINDOW, 0, 0) != 0
+}

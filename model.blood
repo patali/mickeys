@@ -1,0 +1,35 @@
+/// The Insta360 wireless microphones this app can tell apart.
+namespace mickeys
+
+@derive(Copy, Eq, Show)
+pub enum Model {
+    /// The small round one with a ribbed face. The one this app was built and tested with.
+    Air
+    /// The one with a round E-Ink screen and three microphones.
+    Pro
+    /// The one with a round E-Ink screen and a card slot.
+    Mic
+}
+
+pub fn Model.name(m: Model) -> str {
+    match m {
+        .Air => "Insta360 Mic Air"
+        .Pro => "Insta360 Mic Pro"
+        .Mic => "Insta360 Mic"
+    }
+}
+
+/// Whether this model's button has been seen working with this app. The others are recognised
+/// by name alone, and what their receivers send for a press is not known.
+pub fn Model.is_tested(m: Model) -> bool { m == .Air }
+
+/// Which microphone a receiver belongs to, from the product name it gives over USB, such as
+/// "Insta360 Mic Air RX". None when the name is not an Insta360 microphone's.
+pub fn model_from_name(name: str) -> Option<Model> {
+    let lower = std.text.ascii_lower_str(name)
+    if !std.text.contains(lower, "insta360") { return .None }
+    if std.text.contains(lower, "mic air") { return .Some(.Air) }
+    if std.text.contains(lower, "mic pro") { return .Some(.Pro) }
+    if std.text.contains(lower, "mic") { return .Some(.Mic) }
+    .None
+}

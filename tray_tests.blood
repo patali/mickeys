@@ -1,0 +1,15 @@
+namespace mickeys
+
+test "a shortcut lists its keys in the order they are shown" {
+    assert (Shortcut { mods: MOD_CTRL | MOD_SHIFT, vk: 0x5A }).parts() == ["Ctrl", "Shift", "Z"]
+    assert (Shortcut { vk: 0x0D }).parts() == ["Enter"]
+    assert (Shortcut {}).parts().is_empty()
+}
+
+test "a pause is shown in seconds" {
+    assert seconds_label(1500) == "1.5 s"
+    assert seconds_label(1250) == "1.25 s"
+    assert seconds_label(1050) == "1.05 s"
+    assert seconds_label(2000) == "2.0 s"
+    assert seconds_label(400) == "0.4 s"
+}

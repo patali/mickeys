@@ -1,0 +1,32 @@
+/// Mic Keys maps the button of an Insta360 wireless microphone to keyboard shortcuts on Windows.
+Package {
+    name: "mickeys"
+    version: "0.1.0"
+    entry: "mickeys.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "motion", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "GetTickCount64", "GetCurrentThreadId", "PostThreadMessageW", "PeekMessageW",
+            "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "CreateWindowExW", "DestroyWindow",
+            "PostMessageW", "RegisterRawInputDevices", "GetRawInputData",
+            "GetRawInputDeviceInfoW", "CreateFileW", "CloseHandle", "HidD_GetProductString", "RegisterHotKey", "UnregisterHotKey", "SendInput",
+            "MapVirtualKeyW", "FindWindowExW", "DefWindowProcW", "SetWindowLongPtrW",
+            "RegisterWindowMessageW", "GetWindowThreadProcessId", "GetCurrentProcessId",
+            "AllowSetForegroundWindow", "SetForegroundWindow", "IsWindowVisible", "IsIconic",
+            "ShowWindow", "GetCursorPos", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu",
+            "DestroyMenu", "CreateIcon", "DestroyIcon", "Shell_NotifyIconW", "mickeys_tray_proc",
+            "blood_win_wake_ui"
+        ]
+        // A window app: without the subsystem flag Windows opens a console next to it.
+        windows: Link { libs: ["user32", "kernel32", "shell32", "hid"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    windows: Windows {
+        icon: "assets/app.ico"
+        product: "Mic Keys"
+        description: "Maps the button of an Insta360 wireless microphone to keyboard shortcuts"
+    }
+}

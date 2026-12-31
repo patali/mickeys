@@ -1,0 +1,167 @@
+/// The Win32 calls this app makes. Handles and pointer-sized values are plain `u64`.
+namespace mickeys
+
+pub const WM_QUIT: u32 = 0x0012
+pub const WM_INPUT_DEVICE_CHANGE: u32 = 0x00FE
+pub const WM_INPUT: u32 = 0x00FF
+pub const WM_HOTKEY: u32 = 0x0312
+pub const WM_APPCOMMAND: u32 = 0x0319
+
+pub const PM_REMOVE: u32 = 1
+pub const INFINITE: u32 = 0xFFFF_FFFF
+pub const QS_ALLINPUT: u32 = 0x04FF
+pub const QS_RAWINPUT: u32 = 0x0400
+pub const MWMO_INPUTAVAILABLE: u32 = 0x0004
+pub const HWND_MESSAGE: u64 = 0xFFFF_FFFF_FFFF_FFFD
+
+pub const RID_INPUT: u32 = 0x1000_0003
+pub const RIDI_DEVICEINFO: u32 = 0x2000_000B
+pub const RIDI_DEVICENAME: u32 = 0x2000_0007
+pub const RIDEV_INPUTSINK: u32 = 0x0000_0100
+pub const RIDEV_DEVNOTIFY: u32 = 0x0000_2000
+pub const RIM_TYPEHID: u32 = 2
+pub const GIDC_ARRIVAL: u64 = 1
+pub const GIDC_REMOVAL: u64 = 2
+
+pub const FILE_SHARE_READ_WRITE: u32 = 3
+pub const OPEN_EXISTING: u32 = 3
+pub const INVALID_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+pub const VK_VOLUME_UP: u8 = 0xAF
+pub const APPCOMMAND_VOLUME_UP: u64 = 10
+
+pub const WM_CONTEXTMENU: u64 = 0x007B
+pub const WM_LBUTTONUP: u64 = 0x0202
+pub const WM_LBUTTONDBLCLK: u64 = 0x0203
+pub const WM_RBUTTONUP: u64 = 0x0205
+pub const WS_POPUP: u32 = 0x8000_0000
+pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080
+pub const GWLP_WNDPROC: i32 = -4
+pub const SW_RESTORE: i32 = 9
+pub const NIM_ADD: u32 = 0
+pub const NIM_MODIFY: u32 = 1
+pub const NIM_DELETE: u32 = 2
+pub const NIF_MESSAGE: u32 = 1
+pub const NIF_ICON: u32 = 2
+pub const NIF_TIP: u32 = 4
+pub const MF_STRING: u32 = 0x0000
+pub const MF_SEPARATOR: u32 = 0x0800
+pub const TPM_RIGHTBUTTON: u32 = 0x0002
+pub const TPM_NONOTIFY: u32 = 0x0080
+pub const TPM_RETURNCMD: u32 = 0x0100
+
+/// `MSG`.
+@derive(Copy)
+@repr(C)
+pub struct WinMsg {
+    hwnd: u64 = 0
+    message: u32 = 0
+    wparam: u64 = 0
+    lparam: u64 = 0
+    time: u32 = 0
+    pt_x: i32 = 0
+    pt_y: i32 = 0
+    extra: u32 = 0
+}
+
+/// `POINT`.
+@derive(Copy)
+@repr(C)
+pub struct ScreenPoint {
+    x: i32 = 0
+    y: i32 = 0
+}
+
+/// `RAWINPUTDEVICE`.
+@derive(Copy)
+@repr(C)
+pub struct RawInputDevice {
+    usage_page: u16
+    usage: u16
+    flags: u32
+    target: u64
+}
+
+@target(os: "windows")
+pub shareable extern service Win {
+    fn get_tick_count64() -> u64 = "GetTickCount64";
+    fn get_current_thread_id() -> u32 = "GetCurrentThreadId";
+    fn post_thread_message_w(thread: u32, message: u32, wparam: u64, lparam: u64) -> i32 = "PostThreadMessageW";
+    fn peek_message_w(mut msg: WinMsg, hwnd: u64, min: u32, max: u32, remove: u32) -> i32 = "PeekMessageW";
+    fn dispatch_message_w(msg: WinMsg) -> i64 = "DispatchMessageW";
+    fn msg_wait(count: u32, handles: u64, timeout_ms: u32, wake_mask: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx";
+    fn create_window_ex_w(
+        ex_style: u32, @ptr class: [u16], @ptr title: [u16], style: u32,
+        x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64,
+    ) -> u64 = "CreateWindowExW";
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow";
+    fn find_window_ex_w(parent: u64, after: u64, @ptr class: Option<[u16]>, @ptr title: Option<[u16]>) -> u64 = "FindWindowExW";
+    fn def_window_proc_w(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> i64 = "DefWindowProcW";
+    fn set_window_long_ptr_w(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW";
+    fn register_window_message_w(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW";
+    fn get_window_thread_process_id(hwnd: u64, mut process: u32) -> u32 = "GetWindowThreadProcessId";
+    fn get_current_process_id() -> u32 = "GetCurrentProcessId";
+    fn allow_set_foreground_window(process: u32) -> i32 = "AllowSetForegroundWindow";
+    fn set_foreground_window(hwnd: u64) -> i32 = "SetForegroundWindow";
+    fn is_window_visible(hwnd: u64) -> i32 = "IsWindowVisible";
+    fn is_iconic(hwnd: u64) -> i32 = "IsIconic";
+    fn show_window(hwnd: u64, command: i32) -> i32 = "ShowWindow";
+    fn get_cursor_pos(mut point: ScreenPoint) -> i32 = "GetCursorPos";
+    fn create_popup_menu() -> u64 = "CreatePopupMenu";
+    fn append_menu_w(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
+    fn track_popup_menu(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> i32 = "TrackPopupMenu";
+    fn destroy_menu(menu: u64) -> i32 = "DestroyMenu";
+    fn create_icon(instance: u64, w: i32, h: i32, planes: u8, bits_per_pixel: u8, @ptr and_bits: [u8], @ptr xor_bits: [u8]) -> u64 = "CreateIcon";
+    fn destroy_icon(icon: u64) -> i32 = "DestroyIcon";
+    fn shell_notify_icon_w(message: u32, @ptr data: [u8]) -> i32 = "Shell_NotifyIconW";
+    fn post_message_w(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> i32 = "PostMessageW";
+    fn register_raw_input_devices(device: RawInputDevice, count: u32, size: u32) -> i32 = "RegisterRawInputDevices";
+    fn get_raw_input_data(handle: u64, command: u32, @ptr mut data: [u8], mut size: u32, header_size: u32) -> u32 = "GetRawInputData";
+    fn get_raw_input_device_info_w(device: u64, command: u32, @ptr mut data: [u8], mut size: u32) -> u32 = "GetRawInputDeviceInfoW";
+    /// `name` is a NUL-terminated UTF-16 path, as bytes.
+    fn create_file_w(@ptr name: [u8], access: u32, share: u32, security: u64, creation: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    /// Fills `name` with the device's product name as NUL-terminated UTF-16. `size` is in bytes.
+    fn hid_product_string(device: u64, @ptr mut name: [u8], size: u32) -> u8 = "HidD_GetProductString";
+    fn register_hot_key(hwnd: u64, id: i32, modifiers: u32, vk: u32) -> i32 = "RegisterHotKey";
+    fn unregister_hot_key(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey";
+    fn send_input(count: u32, @ptr inputs: [u8], size: i32) -> u32 = "SendInput";
+    fn map_virtual_key_w(code: u32, map_type: u32) -> u32 = "MapVirtualKeyW";
+    /// From the `ui` package's Windows host: wakes the window's event loop from any thread. The
+    /// wake is kept until the loop next waits, so one sent while the loop is busy is not lost.
+    fn wake_ui() = "blood_win_wake_ui";
+}
+
+pub fn put_u16(mut b: Vec<u8>, i: u64, x: u16) {
+    b[i] = (x & 0xFF).to_u8()
+    b[i + 1] = (x >> 8).to_u8()
+}
+
+pub fn put_u32(mut b: Vec<u8>, i: u64, x: u32) {
+    put_u16(mut b, i, (x & 0xFFFF).to_u16())
+    put_u16(mut b, i + 2, (x >> 16).to_u16())
+}
+
+pub fn put_u64(mut b: Vec<u8>, i: u64, x: u64) {
+    put_u32(mut b, i, (x & 0xFFFF_FFFF).to_u32())
+    put_u32(mut b, i + 4, (x >> 32).to_u32())
+}
+
+/// The handle of the top-level window with this title that belongs to this process, or 0.
+pub fn own_window(title: str) -> u64 needs { Win } {
+    let wide = std.sys.utf8_to_utf16_nul(title)
+    let me = Win.get_current_process_id()
+    let found: u64 = 0
+    for _ in 0..64u64 {
+        found = Win.find_window_ex_w(0, found, .None, .Some(wide))
+        if found == 0 { break }
+        let owner: u32 = 0
+        let _ = Win.get_window_thread_process_id(found, mut owner)
+        if owner == me { return found }
+    }
+    0
+}
+
+pub fn u16_at(b: [u8], i: u64) -> u32 { b[i].to_u32() | (b[i + 1].to_u32() << 8) }
+pub fn u32_at(b: [u8], i: u64) -> u32 { u16_at(b, i) | (u16_at(b, i + 2) << 16) }
+pub fn u64_at(b: [u8], i: u64) -> u64 { u32_at(b, i).to_u64() | (u32_at(b, i + 4).to_u64() << 32) }

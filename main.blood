@@ -1,0 +1,161 @@
+namespace mickeys
+
+priv fn shell(s: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, WINDOW_TITLE, ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size { w: 480.0, h: 748.0 }
+            min: .Some(ui.Size { w: 440.0, h: 736.0 })
+            // The window draws its own title strip, with the system's buttons over its right end.
+            toolbar: .Unified {}
+            visible: s.visible
+        }
+    })
+    sh.on_close(.Close)
+    sh.on_quit(.Quit)
+}
+
+priv fn draw_window(id: ui.app.Main, s: App, mut v: ui.View<Msg>) {
+    draw(s, mut v)
+}
+
+/// Draws the window's pictures for one microphone and hands them to the window, in the places
+/// of the ones they replace. They are drawn at twice the window's pixel density, which the
+/// window then scales down smoothly.
+priv fn upload_art(mut sh: ui.Window, old: Option<Art>, model: Model, scale: f32) -> Art needs { ui.WindowHost } {
+    let none = ui.ImageId.none()
+    let was = old ?? Art { mark: none, mic: none, mic_dark: none, mic_down: none }
+    let mark = std.f32.round(MARK_PT * scale * 2.0).to_u64()
+    let mic = std.f32.round(MIC_PT * scale * 2.0).to_u64()
+    Art {
+        mark: sh.replace_image(was.mark, icon_rgba(mark, true), mark, mark)
+        mic: sh.replace_image(was.mic, mic_pixels(model, mic, Pose {}), mic, mic)
+        mic_dark: sh.replace_image(was.mic_dark, mic_pixels(model, mic, Pose { lit: false }), mic, mic)
+        mic_down: sh.replace_image(was.mic_down, mic_pixels(model, mic, Pose { pressed: true }), mic, mic)
+    }
+}
+
+/// Whether the command line has this flag.
+priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for arg in args {
+        if arg == flag { return true }
+    }
+    false
+}
+
+/// The value that follows a flag on the command line.
+priv fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+/// Restores the window if it is minimized and brings it to the front. False while it is hidden.
+priv fn raise_window() -> bool needs { Win } {
+    let hwnd = own_window(WINDOW_TITLE)
+    if hwnd == 0 || Win.is_window_visible(hwnd) == 0 { return false }
+    if Win.is_iconic(hwnd) != 0 {
+        let _ = Win.show_window(hwnd, SW_RESTORE)
+    }
+    let _ = Win.set_foreground_window(hwnd)
+    true
+}
+
+/// `--background` starts with the window hidden. `--log PATH` writes a trace of everything the
+/// input thread reports to a file.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    let log_to = flag_value(args, "--log")
+    let log = ""
+    let logging = log_to is .Some(_)
+    let state = App { settings: Settings.load(), visible: !has_flag(args, "--background") }
+    provide { ui.WindowHost, std.tasks.PoolTasks, Win, TraySym } {
+        // One copy at a time: a second one would fight the first for the Volume Up key.
+        if show_running_copy() { return 0 }
+        let events: std.sync.Channel<Stamped> = std.sync.Channel.unbounded()
+        let input_thread = std.sync.Atomic.new(0u32)
+        let tray_thread = std.sync.Atomic.new(0u32)
+        scope {
+            let input = fork { run_engine(events, input_thread) }
+            let tray = fork { run_tray(events, tray_thread) }
+            let r = ui.app.Runner.open<ui.app.Main, Msg>()
+            r.set_quit_policy(.Explicit)
+            // The other threads wake this loop themselves, so it has no reason to poll.
+            r.set_idle_wait_ms(2000)
+            let pushed: Option<Settings> = .None
+            let tray_shows: Option<bool> = .None
+            let raised: u64 = 0
+            let raise_tries: u64 = 0
+            // The microphone and the pixel density the window's pictures were last drawn for.
+            let drawn_for: Option<Model> = .None
+            let drawn_at: f32 = 0.0
+            while r.next(mut state, shell, draw_window, update) {
+                // The turn that just ran applied any change of visibility, so the window can be raised now.
+                if raised != state.raise {
+                    if raise_window() || raise_tries >= 100 {
+                        raised = state.raise
+                        raise_tries = 0
+                    } else {
+                        raise_tries += 1
+                        r.wake_now()
+                    }
+                }
+                let logged = log.len()
+                while events.try_recv() is .Ok(stamped) {
+                    if logging { log.push("${stamped.line()}\n") }
+                    let _ = r.send(mut state, ui.app.MAIN, .Input(stamped.event), update)
+                }
+                if r.window(ui.app.MAIN) is .Some(info) {
+                    if info.scale > 0.0 && (drawn_for != .Some(state.model) || drawn_at != info.scale) {
+                        let old = state.art
+                        let model = state.model
+                        let fresh: Option<Art> = .None
+                        let _ = r.with_window(ui.app.MAIN, |mut sh| { fresh = .Some(upload_art(mut sh, old, model, info.scale)) })
+                        if fresh is .Some(_) {
+                            state.art = fresh
+                            drawn_for = .Some(model)
+                            drawn_at = info.scale
+                            r.invalidate(ui.app.MAIN)
+                            r.wake_now()
+                        }
+                    }
+                }
+                if logging && log.len() != logged {
+                    // A trace that cannot be written is given up on, not retried on every event.
+                    let written = try std.sys.write_text(log_to ?? "", log)
+                    if written is .Err(_) { logging = false }
+                }
+                if state.quit {
+                    r.request_quit()
+                    continue
+                }
+                if raised != state.raise { r.wake_now() }
+                if state.started && pushed != .Some(state.settings) {
+                    push_settings(input_thread.load(.Acquire), state.settings)
+                    if pushed is .Some(_) {
+                        let saved = try state.settings.save()
+                        if saved is .Err(_) {
+                            let _ = r.send(mut state, ui.app.MAIN, .SaveFailed, update)
+                        }
+                    }
+                    pushed = .Some(state.settings)
+                }
+                if state.tray && tray_shows != .Some(state.settings.listening) {
+                    push_tray_state(tray_thread.load(.Acquire), state.settings.listening)
+                    tray_shows = .Some(state.settings.listening)
+                }
+            }
+            r.close()
+            // Wait for both threads to publish their ids, so the stop messages have somewhere to go.
+            while input_thread.load(.Acquire) == 0 || tray_thread.load(.Acquire) == 0 {
+                let _ = events.recv_timeout(1_000_000)
+            }
+            stop_thread(input_thread.load(.Acquire))
+            stop_thread(tray_thread.load(.Acquire))
+            std.tasks.Task.join_ok(move input)
+            std.tasks.Task.join_ok(move tray)
+        }
+        std.sync.Channel.release(move events)
+    }
+    0
+}

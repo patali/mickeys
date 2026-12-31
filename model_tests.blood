@@ -1,0 +1,21 @@
+namespace mickeys
+
+test "a receiver's product name says which microphone it belongs to" {
+    assert model_from_name("Insta360 Mic Air RX") == .Some(.Air)
+    assert model_from_name("Insta360 Mic Pro RX") == .Some(.Pro)
+    assert model_from_name("Insta360 Mic RX") == .Some(.Mic)
+    assert model_from_name("INSTA360 MIC AIR") == .Some(.Air)
+}
+
+test "other devices are not taken for a microphone" {
+    assert model_from_name("") == .None
+    assert model_from_name("USB Audio Device") == .None
+    assert model_from_name("Insta360 X5") == .None
+    assert model_from_name("Wireless Mic Air") == .None
+}
+
+test "only the Mic Air counts as tried" {
+    assert Model.Air.is_tested()
+    assert !Model.Pro.is_tested() && !Model.Mic.is_tested()
+    assert Model.Pro.name() == "Insta360 Mic Pro"
+}

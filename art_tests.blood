@@ -1,0 +1,78 @@
+namespace mickeys
+
+/// One pixel of a picture as (red, green, blue, alpha), from pixels stored red first.
+priv fn rgba(px: [u8], size: u64, row: u64, col: u64) -> (u8, u8, u8, u8) {
+    let at = (row * size + col) * 4
+    (px[at], px[at + 1], px[at + 2], px[at + 3])
+}
+
+priv fn is_dark(p: (u8, u8, u8, u8)) -> bool { p.3 == 255 && p.0 < 90 && p.1 < 90 && p.2 < 90 }
+
+priv fn is_grey(p: (u8, u8, u8, u8)) -> bool {
+    p.0.to_i64() - p.2.to_i64() < 24 && p.2.to_i64() - p.0.to_i64() < 24
+}
+
+test "the icon is the Mic Air's transmitter on a coral tile" {
+    let size: u64 = 64
+    let px = icon_rgba(size, true)
+    assert px.len() == size * size * 4
+    // The corners are clear.
+    assert rgba(px, size, 0, 0).3 == 0 && rgba(px, size, 63, 63).3 == 0
+    // Beside the transmitter the tile shows.
+    let tile = rgba(px, size, 14, 14)
+    assert tile.3 == 255 && tile.0 > 200 && tile.2 < 130
+    // The transmitter is dark, and its light is teal: far more green and blue than red.
+    assert is_dark(rgba(px, size, 36, 32))
+    let light = rgba(px, size, 21, 32)
+    assert light.1 > 200 && light.1 > light.0 + 40 && light.2 > light.0 + 40
+}
+
+test "paused, the icon is grey and its light is out, at every size" {
+    for size in [16u64, 20, 48, 64, 256] {
+        let px = icon_rgba(size, false)
+        assert px.len() == size * size * 4
+        assert rgba(px, size, 0, 0).3 == 0
+        let tile = rgba(px, size, size * 7 / 32, size * 7 / 32)
+        assert tile.3 == 255 && is_grey(tile)
+        assert is_dark(rgba(px, size, size / 2 + size / 16, size / 2))
+    }
+    assert is_dark(rgba(icon_rgba(64, false), 64, 21, 32))
+}
+
+test "Windows gets the icon with blue first" {
+    let plain = icon_rgba(32, true)
+    let swapped = icon_pixels(32, true)
+    assert swapped.len() == plain.len()
+    for i in 0..32u64 * 32 {
+        assert swapped[i * 4] == plain[i * 4 + 2] && swapped[i * 4 + 2] == plain[i * 4]
+        assert swapped[i * 4 + 1] == plain[i * 4 + 1] && swapped[i * 4 + 3] == plain[i * 4 + 3]
+    }
+}
+
+test "each microphone has its own picture" {
+    let size: u64 = 128
+    for model in [Model.Air, Model.Pro, Model.Mic] {
+        let px = mic_pixels(model, size, Pose {})
+        assert px.len() == size * size * 4
+        assert rgba(px, size, 0, 0).3 == 0
+        // The rim of the body is dark on all of them.
+        assert is_dark(rgba(px, size, 60, 110))
+    }
+    // The Mic Air's face is dark all over. The others carry a screen: ink on a pale ground.
+    assert is_dark(rgba(mic_pixels(.Air, size, Pose {}), size, 60, 64))
+    let pro = mic_pixels(.Pro, size, Pose {})
+    let ink = rgba(pro, size, 53, 64)
+    assert ink.2 > ink.0 + 30
+    let paper = rgba(pro, size, 53, 68)
+    assert paper.0 > 140 && paper.2 > 200
+    let lime = rgba(mic_pixels(.Mic, size, Pose {}), size, 53, 68)
+    assert lime.1 > lime.2 + 60
+}
+
+test "a press and the light both show in a transmitter's picture" {
+    for model in [Model.Air, Model.Pro, Model.Mic] {
+        let plain = mic_pixels(model, 96, Pose {})
+        assert mic_pixels(model, 96, Pose { pressed: true }) != plain
+        assert mic_pixels(model, 96, Pose { lit: false }) != plain
+    }
+}

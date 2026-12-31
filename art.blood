@@ -1,0 +1,277 @@
+/// The app's pictures: each microphone's transmitter, and the icon made from one of them.
+///
+/// They are drawn from signed distances rather than loaded from image files, so the same code
+/// gives a crisp picture at every size, from the 16-pixel tray icon to the one in the window.
+/// The drawings follow the shape of the real transmitters. Insta360's name and logo, which the
+/// real ones carry, are left off: they are not this app's to use.
+namespace mickeys
+
+/// How a transmitter is shown.
+@derive(Copy, Eq, Show)
+pub struct Pose {
+    /// Whether its light is on.
+    pub lit: bool = true
+    /// Whether its button is pushed in.
+    pub pressed: bool = false
+}
+
+/// The tile behind the transmitter in the icon: coral to crimson while the app listens, grey
+/// while it is paused.
+const TILE_ON_TOP: u32 = 0xFF7A59
+const TILE_ON_BOTTOM: u32 = 0xE5254B
+const TILE_OFF_TOP: u32 = 0x9B9BA6
+const TILE_OFF_BOTTOM: u32 = 0x6C6C78
+
+/// The colour of the Mic Air's light.
+const TEAL: u32 = 0x35E6D4
+const LEAF: u32 = 0x3DDC84
+const BLACK: u32 = 0x000000
+
+/// One pixel while it is being painted: its colour, 0 to 255, and how much of it is covered.
+@derive(Copy)
+priv struct Px {
+    r: f32 = 0.0
+    g: f32 = 0.0
+    b: f32 = 0.0
+    a: f32 = 0.0
+}
+
+priv fn channel(rgb: u32, index: u32) -> f32 { ((rgb >> (16 - 8 * index)) & 0xFF).to_f32() }
+
+/// How much of a pixel lies inside a shape, from its signed distance in pixels to the shape's edge.
+priv fn cover(distance: f32) -> f32 { std.f32.clamp(0.5 - distance, 0.0, 1.0) }
+
+/// Lays a colour over the pixel, covering more of it.
+priv fn over(mut p: Px, rgb: u32, alpha: f32) {
+    let a = std.f32.clamp(alpha, 0.0, 1.0)
+    if a <= 0.0 { return }
+    let keep = p.a * (1.0 - a)
+    let total = a + keep
+    p.r = (channel(rgb, 0) * a + p.r * keep) / total
+    p.g = (channel(rgb, 1) * a + p.g * keep) / total
+    p.b = (channel(rgb, 2) * a + p.b * keep) / total
+    p.a = total
+}
+
+/// Tints what is already painted, covering no more of the pixel than before.
+priv fn atop(mut p: Px, rgb: u32, alpha: f32) {
+    let a = std.f32.clamp(alpha, 0.0, 1.0)
+    p.r = p.r + (channel(rgb, 0) - p.r) * a
+    p.g = p.g + (channel(rgb, 1) - p.g) * a
+    p.b = p.b + (channel(rgb, 2) - p.b) * a
+}
+
+/// Distance from a point to the segment between two points.
+priv fn to_segment(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax
+    let dy = by - ay
+    let t = std.f32.clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+    std.f32.hypot(x - (ax + t * dx), y - (ay + t * dy))
+}
+
+/// Signed distance to a rounded square about the origin.
+priv fn to_tile(x: f32, y: f32, half: f32, corner: f32) -> f32 {
+    let qx = std.f32.abs(x) - (half - corner)
+    let qy = std.f32.abs(y) - (half - corner)
+    std.f32.hypot(std.f32.max(qx, 0.0), std.f32.max(qy, 0.0)) + std.f32.min(std.f32.max(qx, qy), 0.0) - corner
+}
+
+/// How much the light, which comes from the upper left, falls on a point of a disc: 1 where the
+/// disc's edge faces the light, -1 where it faces away.
+priv fn facing(dx: f32, dy: f32, r: f32) -> f32 { -(dx + dy) / (r * 1.4142) }
+
+/// How dark the shadow under a transmitter is at a point. `dx`, `dy` are from the transmitter's
+/// centre, as everywhere below, and `r` is its radius, all in pixels.
+priv fn shadow(dx: f32, dy: f32, r: f32) -> f32 {
+    let d = std.f32.hypot(dx, dy - r * 0.09) - r
+    let fall = std.f32.clamp(0.5 - d / (r * 0.24), 0.0, 1.0)
+    fall * fall
+}
+
+/// The button on a transmitter's rim. `ux`, `uy` point from the centre to it.
+priv fn rim_button(mut p: Px, dx: f32, dy: f32, r: f32, ux: f32, uy: f32, pressed: bool) {
+    let reach = r * (if pressed { 0.945 } else { 1.0 })
+    // It lies along the rim, so across the direction it sits in.
+    let tx = -uy * r * 0.17
+    let ty = ux * r * 0.17
+    let d = to_segment(dx, dy, ux * reach - tx, uy * reach - ty, ux * reach + tx, uy * reach + ty) - r * 0.09
+    over(mut p, 0x45454D, cover(d))
+    atop(mut p, WHITE, cover(d + r * 0.035) * 0.10)
+}
+
+/// The round body: a disc whose rounded side catches the light on one side and falls into
+/// shade on the other.
+priv fn body(mut p: Px, dx: f32, dy: f32, r: f32, rgb: u32) {
+    let d = std.f32.hypot(dx, dy)
+    over(mut p, rgb, cover(d - r))
+    let side = std.f32.clamp((d - r * 0.84) / (r * 0.16), 0.0, 1.0)
+    let light = facing(dx, dy, r)
+    atop(mut p, WHITE, side * std.f32.max(light, 0.0) * 0.30)
+    atop(mut p, BLACK, side * std.f32.max(-light, 0.0) * 0.45)
+    atop(mut p, BLACK, side * side * 0.18)
+    // A thin line of light right on the edge, so a dark body still stands out from a dark ground.
+    atop(mut p, WHITE, cover(std.f32.abs(d - r * 0.985) - r * 0.008) * (0.10 + 0.14 * std.f32.max(light, 0.0)))
+}
+
+/// The groove where a transmitter's face meets its side, and the light on the lip above it.
+priv fn seam(mut p: Px, dx: f32, dy: f32, r: f32, at: f32) {
+    let d = std.f32.hypot(dx, dy)
+    atop(mut p, BLACK, cover(std.f32.abs(d - r * at) - r * 0.012) * 0.55)
+    let lip = std.f32.clamp(facing(dx, dy, r) + 0.3, 0.0, 1.0)
+    atop(mut p, WHITE, cover(std.f32.abs(d - r * (at + 0.035)) - r * 0.012) * 0.22 * lip)
+}
+
+/// A small light at the origin of `dx`, `dy`. It is never drawn smaller than about a pixel, so
+/// it survives in the smallest icons.
+priv fn lamp(mut p: Px, dx: f32, dy: f32, size: f32, rgb: u32, lit: bool) {
+    let d = std.f32.hypot(dx, dy)
+    let radius = std.f32.max(size, 1.1)
+    if !lit {
+        atop(mut p, BLACK, cover(d - radius) * 0.55)
+        return
+    }
+    let glow = std.f32.clamp(1.0 - d / (radius * 4.5), 0.0, 1.0)
+    atop(mut p, rgb, glow * glow * 0.55)
+    atop(mut p, rgb, cover(d - radius))
+    atop(mut p, WHITE, cover(d - radius * 0.45) * 0.75)
+}
+
+/// The Mic Air's face: ribs running up to the right, and one small light near the top.
+priv fn air_face(mut p: Px, dx: f32, dy: f32, r: f32, lit: bool) {
+    let face = cover(std.f32.hypot(dx, dy) - r * 0.86)
+    atop(mut p, 0x18181B, face)
+    let pitch = r * 0.105
+    // 0 on the crest of a rib, 1 in the groove between two.
+    let wave = std.f32.abs(std.f32.fract((dx * 0.883 + dy * 0.469) / pitch + 64.0) - 0.5) * 2.0
+    // Ribs finer than a few pixels would shimmer, so they fade out as the picture shrinks.
+    let depth = std.f32.clamp((pitch - 1.5) / 2.5, 0.0, 1.0) * face
+    atop(mut p, WHITE, std.f32.max(0.5 - wave, 0.0) * 0.22 * depth)
+    atop(mut p, BLACK, std.f32.max(wave - 0.5, 0.0) * 0.60 * depth)
+    let light = facing(dx, dy, r)
+    atop(mut p, WHITE, std.f32.max(light, 0.0) * 0.07 * face)
+    atop(mut p, BLACK, std.f32.max(-light, 0.0) * 0.22 * face)
+    seam(mut p, dx, dy, r, 0.86)
+    lamp(mut p, dx - r * 0.04, dy + r * 0.52, r * 0.05, TEAL, lit)
+}
+
+/// Half the height of each bar of the picture on an E-Ink screen, as parts of the radius.
+const BARS: [f32; 5] = [0.14, 0.30, 0.46, 0.24, 0.12]
+
+/// The face of the Mic Pro and the Mic: a round E-Ink screen, and under it a power mark and a
+/// status light. The real screen shows whatever its owner loads; here it shows a sound level.
+priv fn screen_face(mut p: Px, dx: f32, dy: f32, r: f32, paper: u32, ink: u32, lit: bool) {
+    let d = std.f32.hypot(dx, dy)
+    let window = cover(d - r * 0.80)
+    atop(mut p, 0x1B1C1F, window)
+    // The screen is the part of the window above a line; the marks sit on the strip below it.
+    let screen = cover(dy - r * 0.50) * window
+    atop(mut p, paper, screen)
+    let bars: f32 = r
+    for i in 0..5u64 {
+        let x = (i.to_f32() - 2.0) * r * 0.19
+        bars = std.f32.min(bars, to_segment(dx, dy + r * 0.13, x, -r * BARS[i], x, r * BARS[i]) - r * 0.055)
+    }
+    atop(mut p, ink, cover(bars) * screen)
+    atop(mut p, BLACK, std.f32.clamp((d - r * 0.70) / (r * 0.10), 0.0, 1.0) * 0.20 * screen)
+    seam(mut p, dx, dy, r, 0.80)
+    // The marks are too fine for a small picture, where they would only be specks.
+    let fine = std.f32.clamp((r - 14.0) / 10.0, 0.0, 1.0)
+    let mx = dx + r * 0.30
+    let my = dy - r * 0.655
+    let ring = std.f32.abs(std.f32.hypot(mx, my) - r * 0.062) - r * 0.014
+    let open = my < 0.0 && std.f32.abs(mx) < r * 0.036
+    let tick = to_segment(mx, my, 0.0, -r * 0.085, 0.0, -r * 0.012) - r * 0.014
+    let mark = std.f32.max(if open { 0.0 } else { cover(ring) }, cover(tick))
+    atop(mut p, 0x9A9BA3, mark * fine * window)
+    if lit {
+        lamp(mut p, dx - r * 0.30, my, r * 0.045, LEAF, true)
+    } else {
+        let dot = std.f32.abs(std.f32.hypot(dx - r * 0.30, my) - r * 0.045) - r * 0.012
+        atop(mut p, 0x9A9BA3, cover(dot) * fine * window)
+    }
+}
+
+/// One transmitter, centred on the origin of `dx`, `dy`, with radius `r`.
+priv fn transmitter(mut p: Px, model: Model, dx: f32, dy: f32, r: f32, pose: Pose) {
+    match model {
+        .Air => {
+            rim_button(mut p, dx, dy, r, -0.94, 0.34, pose.pressed)
+            body(mut p, dx, dy, r, 0x242428)
+            air_face(mut p, dx, dy, r, pose.lit)
+        }
+        .Pro => {
+            rim_button(mut p, dx, dy, r, -0.50, 0.866, pose.pressed)
+            body(mut p, dx, dy, r, 0x2E2F34)
+            screen_face(mut p, dx, dy, r, 0xA9C6EC, 0x18265A, pose.lit)
+        }
+        .Mic => {
+            rim_button(mut p, dx, dy, r, -0.50, 0.866, pose.pressed)
+            body(mut p, dx, dy, r, 0x2E2F34)
+            screen_face(mut p, dx, dy, r, 0xDDE67A, 0x1F3A2E, pose.lit)
+        }
+    }
+}
+
+priv fn store(mut out: Vec<u8>, at: u64, p: Px) {
+    out[at] = std.f32.round(p.r).to_u8()
+    out[at + 1] = std.f32.round(p.g).to_u8()
+    out[at + 2] = std.f32.round(p.b).to_u8()
+    out[at + 3] = std.f32.round(p.a * 255.0).to_u8()
+}
+
+/// A transmitter over its shadow, `size` pixels square, as top-down RGBA pixels with straight
+/// alpha. This is the form a window takes its images in.
+pub fn mic_pixels(model: Model, size: u64, pose: Pose) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(size * size * 4, 0)
+    let side = size.to_f32()
+    let r = side * 0.39
+    for row in 0..size {
+        for col in 0..size {
+            let dx = col.to_f32() + 0.5 - side * 0.5
+            let dy = row.to_f32() + 0.5 - side * 0.47
+            let p = Px {}
+            over(mut p, BLACK, shadow(dx, dy, r) * 0.55)
+            transmitter(mut p, model, dx, dy, r, pose)
+            store(mut out, (row * size + col) * 4, p)
+        }
+    }
+    out
+}
+
+/// The app's icon, as top-down RGBA pixels with straight alpha: the Mic Air's transmitter on a
+/// rounded tile. Paused, the tile is grey and the transmitter's light is out.
+pub fn icon_rgba(size: u64, on: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(size * size * 4, 0)
+    let side = size.to_f32()
+    let top = if on { TILE_ON_TOP } else { TILE_OFF_TOP }
+    let bottom = if on { TILE_ON_BOTTOM } else { TILE_OFF_BOTTOM }
+    let r = side * 0.325
+    for row in 0..size {
+        for col in 0..size {
+            let dx = col.to_f32() + 0.5 - side * 0.5
+            let dy = row.to_f32() + 0.5 - side * 0.5
+            let edge = to_tile(dx, dy, side * 0.44, side * 0.20)
+            let p = Px {}
+            over(mut p, top, cover(edge))
+            atop(mut p, bottom, std.f32.clamp(0.5 + dy / (side * 0.88), 0.0, 1.0))
+            // A band of light just inside the tile's upper edge, gone by mid-height.
+            let band = std.f32.clamp(1.0 - std.f32.abs(edge + side * 0.03) / (side * 0.022), 0.0, 1.0)
+            atop(mut p, WHITE, band * std.f32.clamp(-dy / (side * 0.3), 0.0, 1.0) * 0.32)
+            atop(mut p, BLACK, shadow(dx, dy, r) * 0.42)
+            transmitter(mut p, .Air, dx, dy, r, Pose { lit: on })
+            store(mut out, (row * size + col) * 4, p)
+        }
+    }
+    out
+}
+
+/// The icon with blue stored first, which is the order Windows icons keep their pixels in.
+pub fn icon_pixels(size: u64, on: bool) -> Vec<u8> {
+    let px = icon_rgba(size, on)
+    for i in 0..size * size {
+        let red = px[i * 4]
+        px[i * 4] = px[i * 4 + 2]
+        px[i * 4 + 2] = red
+    }
+    px
+}

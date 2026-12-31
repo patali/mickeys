@@ -1,0 +1,69 @@
+namespace mickeys
+
+test "with only single presses in use every click fires at once" {
+    let p = Presses {}
+    assert p.click(0, 400, 1) == .Some(0)
+    assert !p.is_waiting()
+    assert p.click(50, 400, 1) == .Some(0)
+    assert p.expire(10_000) == .None
+}
+
+test "a single press waits out the window when longer gestures are in use" {
+    let p = Presses {}
+    assert p.click(1000, 400, 3) == .None
+    assert p.is_waiting() && p.remaining(1100) == 300
+    assert p.expire(1399) == .None
+    assert p.expire(1400) == .Some(0)
+    assert !p.is_waiting() && p.remaining(1400) == 0
+}
+
+test "clicks inside the window add up and the longest gesture fires immediately" {
+    let p = Presses {}
+    assert p.click(0, 400, 3) == .None
+    assert p.click(300, 400, 3) == .None
+    assert p.expire(650) == .None
+    assert p.expire(700) == .Some(1)
+
+    assert p.click(1000, 400, 3) == .None
+    assert p.click(1200, 400, 3) == .None
+    assert p.click(1400, 400, 3) == .Some(2)
+    assert !p.is_waiting()
+
+    assert p.click(2000, 400, 2) == .None
+    assert p.click(2100, 400, 2) == .Some(1)
+}
+
+test "acting on every press climbs one gesture per click inside the window" {
+    let p = Presses {}
+    assert p.step(0, 1500, 3) == 0
+    assert p.step(1000, 1500, 3) == 1
+    assert p.step(2200, 1500, 3) == 2
+    // The longest gesture ends the run, so the next click starts again.
+    assert !p.is_waiting()
+    assert p.step(2300, 1500, 3) == 0
+
+    // A click after the window has passed starts a new run, with or without a timer in between.
+    let q = Presses {}
+    assert q.step(0, 1500, 2) == 0
+    assert q.step(1500, 1500, 2) == 0
+    assert q.step(2400, 1500, 2) == 1
+    assert q.step(2500, 1500, 2) == 0
+    assert q.expire(4000) == .Some(0)
+    assert q.step(4100, 1500, 2) == 0
+
+    // With only one press in use every click is one press.
+    let r = Presses {}
+    assert r.step(0, 1500, 1) == 0 && r.step(10, 1500, 1) == 0 && !r.is_waiting()
+}
+
+test "a run is decided by its last click, and reset forgets it" {
+    let p = Presses {}
+    assert p.click(0, 400, 3) == .None
+    assert p.expire(400) == .Some(0)
+    assert p.click(401, 400, 3) == .None
+    p.reset()
+    assert p.expire(5000) == .None
+    // Out-of-range limits fall back to the supported range.
+    assert p.click(0, 400, 0) == .Some(0)
+    assert p.click(0, 400, 9) == .None
+}

@@ -1,0 +1,75 @@
+/// Turns the key events the window receives into shortcuts, for the shortcut recorder.
+namespace mickeys
+
+/// The toolkit names modifiers after their macOS counterparts. On Windows, Ctrl arrives as `cmd`,
+/// Alt as `opt` and the Windows key as `ctrl`.
+pub fn mods_from(m: ui.Mods) -> u8 {
+    (if m.cmd { MOD_CTRL } else { 0 }) | (if m.opt { MOD_ALT } else { 0 }) | (if m.shift { MOD_SHIFT } else { 0 }) | (if m.ctrl { MOD_WIN } else { 0 })
+}
+
+/// The virtual key that types a character on a US keyboard, or 0.
+pub fn char_vk(ch: u32) -> u8 {
+    if ch >= 'a' && ch <= 'z' { return (ch - 0x20).to_u8() }
+    if (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == ' ' { return ch.to_u8() }
+    match ch {
+        ';' | ':' => 0xBA
+        '=' | '+' => 0xBB
+        ',' | '<' => 0xBC
+        '-' | '_' => 0xBD
+        '.' | '>' => 0xBE
+        '/' | '?' => 0xBF
+        '`' | '~' => 0xC0
+        '[' | '{' => 0xDB
+        '\\' | '|' => 0xDC
+        ']' | '}' => 0xDD
+        '\'' | '"' => 0xDE
+        ')' => 0x30
+        '!' => 0x31
+        '@' => 0x32
+        '#' => 0x33
+        '$' => 0x34
+        '%' => 0x35
+        '^' => 0x36
+        '&' => 0x37
+        '*' => 0x38
+        '(' => 0x39
+        _ => 0
+    }
+}
+
+/// The virtual key for a key the toolkit reports, or 0.
+pub fn key_vk(key: ui.KeyIn) -> u8 {
+    match key {
+        .Tab => 0x09
+        .Enter => 0x0D
+        .Escape => 0x1B
+        .Backspace => 0x08
+        .Space => 0x20
+        .Insert => 0x2D
+        .Delete => 0x2E
+        .Home => 0x24
+        .End => 0x23
+        .PageUp => 0x21
+        .PageDown => 0x22
+        .Left => 0x25
+        .Right => 0x27
+        .Up => 0x26
+        .Down => 0x28
+        .F { n } => if n >= 1 && n <= 24 { 0x6F + n } else { 0 }
+        .Char { ch } => char_vk(ch)
+        _ => 0
+    }
+}
+
+/// The shortcut for a key pressed with modifiers, or `.None` for a key this app cannot send.
+pub fn shortcut_from_key(key: ui.KeyIn, mods: ui.Mods) -> Option<Shortcut> {
+    let vk = key_vk(key)
+    if vk == 0 { .None } else { .Some(Shortcut { mods: mods_from(mods), vk }) }
+}
+
+/// The shortcut for typed text, which is how a plain printable key arrives.
+pub fn shortcut_from_text(text: [u8], mods: ui.Mods) -> Option<Shortcut> {
+    if text.len() != 1 { return .None }
+    let vk = char_vk(text[0].to_u32())
+    if vk == 0 { .None } else { .Some(Shortcut { mods: mods_from(mods), vk }) }
+}

@@ -1,0 +1,11 @@
+namespace mickeys
+
+test "the trace shows a report's bytes in hex and other events as they are" {
+    let report = Stamped { at: 42, event: .Report { id: 85, len: 3, words: [0x00C3_B2A1, 0, 0, 0] } }
+    assert report.line() == "42 Report id=85 length=3 bytes=a1b2c3"
+    // A report longer than the trace keeps is cut off, and its real length still shows.
+    let long = Stamped { at: 7, event: .Report { id: 65, len: 63, words: [0x0807_0605_0403_0201, 0, 0, 0xFF00_0000_0000_0000] } }
+    assert long.line().starts_with("7 Report id=65 length=63 bytes=0102030405060708")
+    assert long.line().ends_with("ff") && long.line().len() == "7 Report id=65 length=63 bytes=".len() + 64
+    assert (Stamped { at: 9, event: .Click }).line() == "9 Event.Click"
+}

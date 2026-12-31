@@ -1,0 +1,161 @@
+/// Keyboard shortcuts: any modifiers plus at most one key. Modifiers alone are allowed, because
+/// some dictation apps listen for a bare modifier chord such as Ctrl + Win.
+namespace mickeys
+
+pub const MOD_CTRL: u8 = 1
+pub const MOD_ALT: u8 = 2
+pub const MOD_SHIFT: u8 = 4
+pub const MOD_WIN: u8 = 8
+
+/// Windows virtual-key codes of the left-hand modifier keys, in the order they are pressed.
+pub const VK_LCONTROL: u8 = 0xA2
+pub const VK_LMENU: u8 = 0xA4
+pub const VK_LSHIFT: u8 = 0xA0
+pub const VK_LWIN: u8 = 0x5B
+
+@derive(Copy, Eq, Show)
+pub struct Shortcut {
+    pub mods: u8 = 0
+    /// A Windows virtual-key code, or 0 for a modifier-only shortcut.
+    pub vk: u8 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadShortcut {}
+
+/// The label of a non-modifier key, or "" when this app cannot name it.
+pub fn key_label(vk: u8) -> str {
+    if (vk >= 0x41 && vk <= 0x5A) || (vk >= 0x30 && vk <= 0x39) {
+        let s = ""
+        s.push_byte(vk)
+        return s
+    }
+    if vk >= 0x70 && vk <= 0x87 { return "F${vk - 0x6F}" }
+    if vk >= 0x60 && vk <= 0x69 { return "Num ${vk - 0x60}" }
+    match vk {
+        0x08 => "Backspace"
+        0x09 => "Tab"
+        0x0D => "Enter"
+        0x13 => "Pause"
+        0x14 => "Caps Lock"
+        0x1B => "Esc"
+        0x20 => "Space"
+        0x21 => "Page Up"
+        0x22 => "Page Down"
+        0x23 => "End"
+        0x24 => "Home"
+        0x25 => "Left"
+        0x26 => "Up"
+        0x27 => "Right"
+        0x28 => "Down"
+        0x2C => "Print Screen"
+        0x2D => "Insert"
+        0x2E => "Delete"
+        0x5D => "Menu"
+        0xAD => "Mute"
+        0xAE => "Volume Down"
+        0xAF => "Volume Up"
+        0xB0 => "Next Track"
+        0xB1 => "Previous Track"
+        0xB2 => "Stop"
+        0xB3 => "Play Pause"
+        0xBA => ";"
+        0xBB => "="
+        0xBC => ","
+        0xBD => "-"
+        0xBE => "."
+        0xBF => "/"
+        0xC0 => "`"
+        0xDB => "["
+        0xDC => "\\"
+        0xDD => "]"
+        0xDE => "'"
+        _ => ""
+    }
+}
+
+/// Lowercase with spaces removed, so "Page Up" and "pageup" compare equal.
+priv fn fold(text: str) -> str {
+    std.text.ascii_lower_str(text).replace(" ", "")
+}
+
+priv fn key_from_name(name: str) -> u8 {
+    let wanted = match name {
+        "return" => "enter"
+        "escape" => "esc"
+        "del" => "delete"
+        "ins" => "insert"
+        "pgup" => "pageup"
+        "pgdn" => "pagedown"
+        _ => name
+    }
+    for code in 1..255u64 {
+        let vk = code.to_u8()
+        let label = key_label(vk)
+        if !label.is_empty() && fold(label) == wanted { return vk }
+    }
+    0
+}
+
+pub fn Shortcut.is_empty(s: Shortcut) -> bool { s.mods == 0 && s.vk == 0 }
+
+/// Whether the shortcut can be sent: something to press, and a key this app can name.
+pub fn Shortcut.is_valid(s: Shortcut) -> bool {
+    !s.is_empty() && s.mods < 16 && (s.vk == 0 || !key_label(s.vk).is_empty())
+}
+
+/// The names of the shortcut's keys in the order they are shown, for example Ctrl, Shift, Z.
+pub fn Shortcut.parts(s: Shortcut) -> Vec<str> {
+    let parts: Vec<str> = []
+    if s.mods & MOD_CTRL != 0 { parts.push("Ctrl") }
+    if s.mods & MOD_ALT != 0 { parts.push("Alt") }
+    if s.mods & MOD_SHIFT != 0 { parts.push("Shift") }
+    if s.mods & MOD_WIN != 0 { parts.push("Win") }
+    if s.vk != 0 { parts.push(key_label(s.vk)) }
+    parts
+}
+
+/// How the shortcut is shown to the user, for example "Ctrl + Shift + Z".
+pub fn Shortcut.label(s: Shortcut) -> str {
+    std.text.join(s.parts(), " + ")
+}
+
+/// How the shortcut is stored in the settings file, for example "ctrl+shift+z".
+pub fn Shortcut.to_text(s: Shortcut) -> str {
+    fold(s.label())
+}
+
+/// Reads "ctrl+shift+z", "Win + H" or "enter". Fails on unknown, repeated or missing keys.
+pub fn Shortcut.parse(text: str) -> Shortcut fails { BadShortcut } {
+    let out = Shortcut {}
+    for part in fold(text).split("+") {
+        let bit: u8 = match part {
+            "ctrl" | "control" => MOD_CTRL
+            "alt" => MOD_ALT
+            "shift" => MOD_SHIFT
+            "win" | "windows" => MOD_WIN
+            _ => 0
+        }
+        if bit != 0 {
+            if out.mods & bit != 0 { fail BadShortcut {} }
+            out.mods |= bit
+        } else {
+            let vk = key_from_name(part)
+            if vk == 0 || out.vk != 0 { fail BadShortcut {} }
+            out.vk = vk
+        }
+    }
+    if out.is_empty() { fail BadShortcut {} }
+    out
+}
+
+/// The virtual keys to press, in order. Release them in reverse.
+pub fn Shortcut.keys(s: Shortcut) -> Vec<u8> {
+    let keys: Vec<u8> = []
+    if s.mods & MOD_CTRL != 0 { keys.push(VK_LCONTROL) }
+    if s.mods & MOD_ALT != 0 { keys.push(VK_LMENU) }
+    if s.mods & MOD_SHIFT != 0 { keys.push(VK_LSHIFT) }
+    if s.mods & MOD_WIN != 0 { keys.push(VK_LWIN) }
+    if s.vk != 0 { keys.push(s.vk) }
+    keys
+}

@@ -1,0 +1,453 @@
+/// The input thread. It watches the receiver's button through Raw Input, keeps the button's
+/// built-in Volume Up away from Windows, and presses the shortcut bound to each gesture.
+///
+/// The receiver reports every transmitter button press as a Consumer Control "Volume Up" click,
+/// and Windows turns that into a Volume Up key. Registering Volume Up as a hot key takes the key
+/// away from the system. A Volume Up that has no click from the receiver behind it came from a
+/// real keyboard and is handed back, so the keyboard's volume key keeps working.
+namespace mickeys
+
+/// USB ids of the Insta360 Mic Air receiver.
+pub const MIC_VENDOR: u32 = 0x10D6
+pub const MIC_PRODUCT: u32 = 0x4803
+/// The vendor ids a receiver may carry: that of the chip in the Mic Air's receiver, and
+/// Insta360's own. Only devices with one of these are asked for their name, because asking
+/// can stall for seconds on a wireless device that is switched off.
+const MIC_VENDORS: [u32; 2] = [MIC_VENDOR, 0x2E1A]
+/// The Mic Air's Consumer Control input report: this id, then one byte of buttons with Volume Up
+/// in bit 0. Other models are assumed to send the same; none has been tried.
+const MIC_REPORT: u8 = 6
+/// The usage pages of its other HID collections: telephony, and two vendor-defined ones. This app
+/// acts on none of them. Their reports go to the trace, to show what else the transmitter says.
+const MIC_EXTRA_PAGES: [u16; 3] = [0x000B, 0xFF90, 0xFF82]
+/// How many bytes of such a report the trace keeps.
+const REPORT_KEEP: u64 = 32
+
+/// Thread messages the window sends to the input thread.
+const CMD_BINDING: u32 = 0x8001
+const CMD_WINDOW: u32 = 0x8002
+const CMD_LISTENING: u32 = 0x8003
+
+/// How long a click from the receiver waits for its Volume Up key, and the other way round.
+const CREDIT_MS: u64 = 250
+const GRACE_MS: u64 = 20
+
+const INPUT_SIZE: u64 = 40
+const KEYEVENTF_EXTENDEDKEY: u8 = 1
+const KEYEVENTF_KEYUP: u8 = 2
+/// Marks the key events this app sends, in `dwExtraInfo`.
+const SENT_MARK: u32 = 0x564D_4941
+
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    /// The gesture is switched off or has no shortcut.
+    Unbound
+    Sent
+    /// The shortcut is now held down.
+    Held
+    Released
+    /// Windows refused the keys, as it does when the focused window runs as administrator.
+    Blocked
+}
+
+/// What the input thread tells the window.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    /// The thread is running, or could not set itself up.
+    Started { ok: bool }
+    /// Listening changed. `taken` is whether Volume Up now belongs to this app.
+    VolumeKey { taken: bool }
+    /// The receiver came or went. `channels` counts its HID collections in view: four when whole.
+    /// `model` is the microphone it belongs to, or the last one seen once it has gone.
+    Receiver { connected: bool, channels: u64, model: Model }
+    /// The transmitter button was pressed.
+    Click
+    /// The receiver reported a button this app does not use.
+    Other { bits: u8 }
+    /// The receiver sent a report from one of its other collections. `len` is its length without
+    /// the id, and `words` holds its first 32 bytes, lowest byte first.
+    Report { id: u8, len: u8, words: [u64; 4] }
+    Gesture { index: u64, outcome: Outcome }
+    /// A Volume Up key was caught. `swallowed` means the receiver's button caused it.
+    VolumeUp { swallowed: bool }
+    /// The tray icon is in place, or Windows would not take it.
+    TrayReady { ok: bool }
+    Tray { action: TrayAction }
+}
+
+/// What the user asked for through the tray icon.
+@derive(Copy, Eq, Show)
+pub enum TrayAction {
+    Open
+    ToggleListening
+    Quit
+}
+
+/// An event with the input thread's clock, in milliseconds since Windows started.
+@derive(Copy, Eq, Show)
+pub struct Stamped {
+    pub at: u64
+    pub event: Event
+}
+
+/// The trace line for an event. A report's bytes are written in hex, as HID tools show them.
+pub fn Stamped.line(s: Stamped) -> str {
+    if s.event is .Report { id, len, words } {
+        let bytes: Vec<u8> = []
+        for i in 0..std.num.min(len.to_u64(), REPORT_KEEP) {
+            bytes.push(((words[i / 8] >> (8 * (i % 8))) & 0xFF).to_u8())
+        }
+        return "${s.at} Report id=$id length=$len bytes=${std.enc.hex_str(bytes)}"
+    }
+    "${s.at} ${s.event}"
+}
+
+priv struct Engine {
+    hwnd: u64 = 0
+    settings: Settings
+    taken: u32 = 0
+    plain_taken: bool = false
+    presses: Presses = Presses {}
+    /// Device handles known to be the receiver's collections, and known not to be.
+    mics: Vec<u64> = []
+    others: Vec<u64> = []
+    model: Model = .Air
+    /// The receiver's button byte from its last report.
+    bits: u8 = 0
+    /// Clicks whose Volume Up key has not arrived yet.
+    unmatched: u64 = 0
+    unmatched_at: u64 = 0
+    held: [Option<Shortcut>; 3] = [.None, .None, .None]
+    buf: Vec<u8>
+}
+
+priv fn emit(e: Engine, events: std.sync.Channel<Stamped>, event: Event) needs { Win } {
+    let _ = events.send(Stamped { at: Win.get_tick_count64(), event })
+    // The window's event loop drains the channel each time it wakes.
+    Win.wake_ui()
+}
+
+priv fn is_extended(vk: u8) -> bool {
+    (vk >= 0x21 && vk <= 0x28) || (vk >= 0x2C && vk <= 0x2E) || (vk >= 0x5B && vk <= 0x5D) || (vk >= 0xAD && vk <= 0xB3)
+}
+
+/// Appends one keyboard `INPUT` record.
+priv fn push_key(mut out: Vec<u8>, vk: u8, up: bool) needs { Win } {
+    let at = out.len()
+    for _ in 0..INPUT_SIZE { out.push(0) }
+    let scan = Win.map_virtual_key_w(vk.to_u32(), 0)
+    out[at] = 1
+    out[at + 8] = vk
+    out[at + 10] = (scan & 0xFF).to_u8()
+    out[at + 11] = ((scan >> 8) & 0xFF).to_u8()
+    out[at + 12] = (if up { KEYEVENTF_KEYUP } else { 0 }) | (if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { 0 })
+    for i in 0..4u64 { out[at + 24 + i] = ((SENT_MARK >> (8 * i.to_u32())) & 0xFF).to_u8() }
+}
+
+/// Presses the keys in order, releases them in reverse, or both in one uninterrupted batch.
+priv fn send_keys(keys: [u8], press: bool, release: bool) -> bool needs { Win } {
+    let out: Vec<u8> = []
+    if press {
+        for vk in keys { push_key(mut out, vk, false) }
+    }
+    if release {
+        for i in 0..keys.len() { push_key(mut out, keys[keys.len() - 1 - i], true) }
+    }
+    let count = (out.len() / INPUT_SIZE).to_u32()
+    count > 0 && Win.send_input(count, out, INPUT_SIZE.to_i32()) == count
+}
+
+priv fn release_held(mut e: Engine) needs { Win } {
+    for i in 0..GESTURE_COUNT {
+        if e.held[i] is .Some(shortcut) {
+            let _ = send_keys(shortcut.keys(), false, true)
+            e.held[i] = .None
+        }
+    }
+}
+
+priv fn fire(mut e: Engine, events: std.sync.Channel<Stamped>, gesture: u64) needs { Win } {
+    let binding = e.settings.bindings[gesture]
+    let outcome: Outcome = .Unbound
+    if e.held[gesture] is .Some(shortcut) {
+        let _ = send_keys(shortcut.keys(), false, true)
+        e.held[gesture] = .None
+        outcome = .Released
+    } else if binding.is_active() {
+        let keys = binding.shortcut.keys()
+        if !binding.hold {
+            outcome = if send_keys(keys, true, true) { .Sent } else { .Blocked }
+        } else if send_keys(keys, true, false) {
+            e.held[gesture] = .Some(binding.shortcut)
+            outcome = .Held
+        } else {
+            outcome = .Blocked
+        }
+    }
+    emit(e, events, .Gesture { index: gesture, outcome })
+}
+
+/// Registers Volume Up with every modifier combination, so it is also caught while a shortcut
+/// this app holds down, or a key the user holds, would otherwise change which hot key matches.
+priv fn take_volume_key(mut e: Engine) needs { Win } {
+    if e.taken > 0 { return }
+    for mods in 0..16u32 {
+        if Win.register_hot_key(0, (mods + 1).to_i32(), mods, VK_VOLUME_UP.to_u32()) != 0 {
+            e.taken += 1
+            if mods == 0 { e.plain_taken = true }
+        }
+    }
+}
+
+priv fn give_back_volume_key(mut e: Engine) needs { Win } {
+    for mods in 0..16u32 {
+        let _ = Win.unregister_hot_key(0, (mods + 1).to_i32())
+    }
+    e.taken = 0
+    e.plain_taken = false
+}
+
+/// The product name a HID device gives, such as "Insta360 Mic Air RX", or "" if it gives none.
+priv fn product_name(device: u64) -> str needs { Win } {
+    let path: Vec<u8> = Vec.filled(1024, 0)
+    // For a name, the size is counted in UTF-16 units. One is left for the closing NUL.
+    let units: u32 = 511
+    let got = Win.get_raw_input_device_info_w(device, RIDI_DEVICENAME, mut path, mut units)
+    if got == 0 || got > 511 { return "" }
+    // No access is asked for: reading a name needs none, and Windows refuses more on many devices.
+    let handle = Win.create_file_w(path, 0, FILE_SHARE_READ_WRITE, 0, OPEN_EXISTING, 0, 0)
+    if handle == INVALID_HANDLE { return "" }
+    let wide: Vec<u8> = Vec.filled(256, 0)
+    let ok = Win.hid_product_string(handle, mut wide, 254)
+    let _ = Win.close_handle(handle)
+    if ok == 0 { return "" }
+    let name: Vec<u16> = []
+    for i in 0..127u64 {
+        let unit = u16_at(wide, i * 2)
+        if unit == 0 { break }
+        name.push(unit.to_u16())
+    }
+    std.utf16.utf16_to_utf8_lossy(name)
+}
+
+/// Which microphone's receiver a Raw Input device is, if it is one.
+priv fn identify(device: u64) -> (bool, Option<Model>) needs { Win } {
+    let info: Vec<u8> = Vec.filled(32, 0)
+    info[0] = 32
+    let size: u32 = 32
+    let got = Win.get_raw_input_device_info_w(device, RIDI_DEVICEINFO, mut info, mut size)
+    if got != 32 { return (false, .None) }
+    let vendor = u32_at(info, 8)
+    let likely = vendor == MIC_VENDORS[0] || vendor == MIC_VENDORS[1]
+    if u32_at(info, 4) != RIM_TYPEHID || !likely { return (true, .None) }
+    if model_from_name(product_name(device)) is .Some(model) { return (true, .Some(model)) }
+    // The Mic Air's receiver is known by its ids too, should its name not be readable.
+    if vendor == MIC_VENDOR && u32_at(info, 12) == MIC_PRODUCT { return (true, .Some(.Air)) }
+    (true, .None)
+}
+
+/// Whether a Raw Input device is the receiver. Answers are remembered per device handle.
+priv fn is_mic(mut e: Engine, device: u64) -> bool needs { Win } {
+    if e.mics.contains(device) { return true }
+    if e.others.contains(device) { return false }
+    let (known, found) = identify(device)
+    if found is .Some(model) {
+        e.mics.push(device)
+        e.model = model
+        return true
+    }
+    if known && e.others.len() < 64 { e.others.push(device) }
+    false
+}
+
+/// Drops a device handle from a list. Returns whether it was there.
+priv fn forget(mut list: Vec<u64>, device: u64) -> bool {
+    let before = list.len()
+    list.retain { handle => handle != device }
+    list.len() != before
+}
+
+priv fn on_device_change(mut e: Engine, events: std.sync.Channel<Stamped>, msg: WinMsg) needs { Win } {
+    // Each of the receiver's collections arrives and leaves as a device of its own.
+    let before = e.mics.len()
+    if msg.wparam == GIDC_ARRIVAL {
+        let _ = is_mic(mut e, msg.lparam)
+    } else if msg.wparam == GIDC_REMOVAL {
+        let _ = forget(mut e.others, msg.lparam)
+        if forget(mut e.mics, msg.lparam) { e.bits = 0 }
+    }
+    if e.mics.len() != before {
+        emit(e, events, .Receiver { connected: !e.mics.is_empty(), channels: e.mics.len(), model: e.model })
+    }
+}
+
+priv fn on_click(mut e: Engine, events: std.sync.Channel<Stamped>) needs { Win } {
+    emit(e, events, .Click)
+    if !e.settings.listening { return }
+    let now = Win.get_tick_count64()
+    if e.taken > 0 {
+        e.unmatched += 1
+        e.unmatched_at = now
+    }
+    if e.settings.instant {
+        let gesture = e.presses.step(now, e.settings.window_ms, e.settings.longest())
+        fire(mut e, events, gesture)
+    } else if e.presses.click(now, e.settings.window_ms, e.settings.longest()) is .Some(gesture) {
+        fire(mut e, events, gesture)
+    }
+}
+
+/// Reads one `WM_INPUT` packet and reacts to the receiver's buttons going down.
+priv fn on_raw_input(mut e: Engine, events: std.sync.Channel<Stamped>, handle: u64) needs { Win } {
+    let size: u32 = e.buf.len().to_u32()
+    let got = Win.get_raw_input_data(handle, RID_INPUT, mut e.buf, mut size, 24).to_u64()
+    if got < 32 || got > e.buf.len() { return }
+    if u32_at(e.buf, 0) != RIM_TYPEHID { return }
+    if !is_mic(mut e, u64_at(e.buf, 8)) { return }
+    let each = u32_at(e.buf, 24).to_u64()
+    let count = u32_at(e.buf, 28).to_u64()
+    if each < 2 { return }
+    for r in 0..count {
+        let at = 32 + r * each
+        if at + each > got { break }
+        if e.buf[at] != MIC_REPORT {
+            let words: [u64; 4] = [0, 0, 0, 0]
+            for i in 0..std.num.min(each - 1, REPORT_KEEP) {
+                words[i / 8] |= e.buf[at + 1 + i].to_u64() << (8 * (i % 8))
+            }
+            emit(e, events, .Report { id: e.buf[at], len: std.num.min(each - 1, 255).to_u8(), words })
+            continue
+        }
+        let bits = e.buf[at + 1]
+        let pressed = bits & (e.bits ^ 0xFF)
+        e.bits = bits
+        if pressed & 0xFE != 0 { emit(e, events, .Other { bits: pressed & 0xFE }) }
+        if pressed & 1 != 0 { on_click(mut e, events) }
+    }
+}
+
+/// Handles the receiver's reports that are already waiting in the queue.
+priv fn drain_raw_input(mut e: Engine, events: std.sync.Channel<Stamped>) needs { Win } {
+    let msg = WinMsg {}
+    while Win.peek_message_w(mut msg, 0, WM_INPUT, WM_INPUT, PM_REMOVE) != 0 {
+        on_raw_input(mut e, events, msg.lparam)
+        let _ = Win.dispatch_message_w(msg)
+    }
+}
+
+/// Volume Up was pressed somewhere. Swallows it when the receiver clicked, otherwise passes it on.
+priv fn on_hotkey(mut e: Engine, events: std.sync.Channel<Stamped>) needs { Win } {
+    let now = Win.get_tick_count64()
+    if e.unmatched > 0 && now - e.unmatched_at > CREDIT_MS { e.unmatched = 0 }
+    // The key can arrive before the report that caused it, so give the report a moment.
+    let deadline = now + GRACE_MS
+    while e.unmatched == 0 {
+        drain_raw_input(mut e, events)
+        if e.unmatched > 0 { break }
+        let left = Win.get_tick_count64()
+        if left >= deadline { break }
+        let _ = Win.msg_wait(0, 0, (deadline - left).to_u32(), QS_RAWINPUT, MWMO_INPUTAVAILABLE)
+    }
+    if e.unmatched > 0 {
+        e.unmatched -= 1
+        emit(e, events, .VolumeUp { swallowed: true })
+        return
+    }
+    emit(e, events, .VolumeUp { swallowed: false })
+    let class = std.sys.utf8_to_utf16_nul("Shell_TrayWnd")
+    let shell = Win.find_window_ex_w(0, 0, .Some(class), .None)
+    if shell != 0 {
+        let _ = Win.post_message_w(shell, WM_APPCOMMAND, e.hwnd, APPCOMMAND_VOLUME_UP << 16)
+    }
+}
+
+priv fn on_command(mut e: Engine, events: std.sync.Channel<Stamped>, msg: WinMsg) needs { Win } {
+    if msg.message == CMD_BINDING {
+        if msg.wparam < GESTURE_COUNT { e.settings.bindings[msg.wparam] = Binding.unpack(msg.lparam) }
+    } else if msg.message == CMD_WINDOW {
+        e.settings.window_ms = std.num.clamp(msg.wparam, WINDOW_MIN_MS, WINDOW_MAX_MS)
+        let instant = msg.lparam != 0
+        if instant != e.settings.instant {
+            e.settings.instant = instant
+            e.presses.reset()
+        }
+    } else if msg.message == CMD_LISTENING {
+        e.settings.listening = msg.wparam != 0
+        if e.settings.listening {
+            take_volume_key(mut e)
+        } else {
+            give_back_volume_key(mut e)
+            release_held(mut e)
+            e.presses.reset()
+            e.unmatched = 0
+        }
+        emit(e, events, .VolumeKey { taken: e.plain_taken })
+    }
+}
+
+/// Runs until the thread receives `WM_QUIT`. `thread` is set once commands can be posted.
+pub fn run_engine(events: std.sync.Channel<Stamped>, thread: std.sync.Atomic<u32>) needs { Win } {
+    let e = Engine { settings: (Settings { listening: false }).all_off(), buf: Vec.filled(1024, 0) }
+    let msg = WinMsg {}
+    // Asking for a message creates this thread's queue, which posted commands need.
+    let _ = Win.peek_message_w(mut msg, 0, 0, 0, 0)
+    let class = std.sys.utf8_to_utf16_nul("STATIC")
+    let title = std.sys.utf8_to_utf16_nul("MicKeysInput")
+    e.hwnd = Win.create_window_ex_w(0, class, title, 0, 0, 0, 0, 0, HWND_MESSAGE, 0, 0, 0)
+    let device = RawInputDevice { usage_page: 0x0C, usage: 0x01, flags: RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, target: e.hwnd }
+    let ok = e.hwnd != 0 && Win.register_raw_input_devices(device, 1, 16) != 0
+    for page in MIC_EXTRA_PAGES {
+        let extra = RawInputDevice { usage_page: page, usage: 0x01, flags: RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, target: e.hwnd }
+        let _ = Win.register_raw_input_devices(extra, 1, 16)
+    }
+    thread.store(Win.get_current_thread_id(), .Release)
+    emit(e, events, .Started { ok })
+
+    let quit = false
+    while !quit {
+        let now = Win.get_tick_count64()
+        let timeout: u32 = if e.presses.is_waiting() { e.presses.remaining(now).to_u32() } else { INFINITE }
+        let _ = Win.msg_wait(0, 0, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        while Win.peek_message_w(mut msg, 0, 0, 0, PM_REMOVE) != 0 {
+            if msg.message == WM_QUIT {
+                quit = true
+                break
+            }
+            if msg.message == WM_INPUT {
+                on_raw_input(mut e, events, msg.lparam)
+            } else if msg.message == WM_INPUT_DEVICE_CHANGE {
+                on_device_change(mut e, events, msg)
+            } else if msg.message == WM_HOTKEY {
+                on_hotkey(mut e, events)
+            } else if msg.hwnd == 0 {
+                on_command(mut e, events, msg)
+            }
+            let _ = Win.dispatch_message_w(msg)
+        }
+        if e.presses.expire(Win.get_tick_count64()) is .Some(gesture) {
+            // When every press was acted on as it arrived, a run that ends has nothing left to do.
+            if !e.settings.instant { fire(mut e, events, gesture) }
+        }
+    }
+    release_held(mut e)
+    give_back_volume_key(mut e)
+    if e.hwnd != 0 {
+        let _ = Win.destroy_window(e.hwnd)
+    }
+}
+
+priv fn post(thread: u32, message: u32, wparam: u64, lparam: u64) needs { Win } {
+    let _ = Win.post_thread_message_w(thread, message, wparam, lparam)
+}
+
+/// Hands the settings to the input thread.
+pub fn push_settings(thread: u32, s: Settings) needs { Win } {
+    for i in 0..GESTURE_COUNT { post(thread, CMD_BINDING, i, s.bindings[i].pack()) }
+    post(thread, CMD_WINDOW, s.window_ms, if s.instant { 1 } else { 0 })
+    post(thread, CMD_LISTENING, if s.listening { 1 } else { 0 }, 0)
+}
+
+/// Ends the message loop of the input thread or the tray thread.
+pub fn stop_thread(thread: u32) needs { Win } {
+    post(thread, WM_QUIT, 0, 0)
+}

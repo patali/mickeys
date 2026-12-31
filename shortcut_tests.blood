@@ -1,0 +1,53 @@
+namespace mickeys
+
+test "a shortcut parses from its stored and displayed forms" {
+    let undo = Shortcut.parse("ctrl+z")?
+    assert undo == Shortcut { mods: MOD_CTRL, vk: 0x5A }
+    assert Shortcut.parse("Ctrl + Z")? == undo
+    assert Shortcut.parse("win+h")? == Shortcut { mods: MOD_WIN, vk: 0x48 }
+    assert Shortcut.parse("enter")? == Shortcut { vk: 0x0D }
+    assert Shortcut.parse("return")? == Shortcut { vk: 0x0D }
+    assert Shortcut.parse("ctrl+shift+page up")? == Shortcut { mods: MOD_CTRL | MOD_SHIFT, vk: 0x21 }
+    assert Shortcut.parse("alt+f4")? == Shortcut { mods: MOD_ALT, vk: 0x73 }
+    assert Shortcut.parse("ctrl+win")? == Shortcut { mods: MOD_CTRL | MOD_WIN }
+}
+
+test "a shortcut is labelled in a fixed modifier order" {
+    let s = Shortcut { mods: MOD_WIN | MOD_SHIFT | MOD_CTRL, vk: 0x53 }
+    assert s.label() == "Ctrl + Shift + Win + S"
+    assert s.to_text() == "ctrl+shift+win+s"
+    assert Shortcut { vk: 0x21 }.label() == "Page Up"
+    assert Shortcut { vk: 0x21 }.to_text() == "pageup"
+    assert Shortcut { mods: MOD_CTRL | MOD_WIN }.label() == "Ctrl + Win"
+    assert Shortcut { vk: 0x7B }.label() == "F12"
+}
+
+test "every key this app can name survives a round trip through text" {
+    for code in 1..255u64 {
+        let vk = code.to_u8()
+        if key_label(vk).is_empty() { continue }
+        let s = Shortcut { mods: MOD_ALT, vk }
+        assert Shortcut.parse(s.to_text())? == s
+    }
+}
+
+priv fn parses(text: str) -> bool {
+    (try Shortcut.parse(text)).is_ok()
+}
+
+test "unknown, repeated and missing keys are refused" {
+    assert !parses("")
+    assert !parses("ctrl+")
+    assert !parses("ctrl+ctrl+z")
+    assert !parses("a+b")
+    assert !parses("hyper+z")
+    assert !Shortcut {}.is_valid()
+    assert !Shortcut { vk: 0x07 }.is_valid()
+    assert Shortcut { mods: MOD_WIN }.is_valid()
+}
+
+test "keys are pressed modifiers first" {
+    assert Shortcut { mods: MOD_CTRL | MOD_SHIFT, vk: 0x5A }.keys() == [VK_LCONTROL, VK_LSHIFT, 0x5A]
+    assert Shortcut { vk: 0x0D }.keys() == [0x0D]
+    assert Shortcut { mods: MOD_WIN | MOD_ALT }.keys() == [VK_LMENU, VK_LWIN]
+}
