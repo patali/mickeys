@@ -1,11 +1,17 @@
 /// Keyboard shortcuts: any modifiers plus at most one key. Modifiers alone are allowed, because
-/// some dictation apps listen for a bare modifier chord such as Ctrl + Win.
+/// some dictation apps listen for a bare modifier chord such as Ctrl + Win, or for a Mac's Fn key.
+///
+/// Keys go by different names on a PC and on a Mac, so everything that reads or writes a name
+/// has a form that takes the system. The short forms use the system the app runs on.
 namespace mickeys
 
 pub const MOD_CTRL: u8 = 1
 pub const MOD_ALT: u8 = 2
 pub const MOD_SHIFT: u8 = 4
+/// The Windows key, or Command on a Mac.
 pub const MOD_WIN: u8 = 8
+/// Fn, which only a Mac can be sent, and only without another key.
+pub const MOD_FN: u8 = 16
 
 /// Windows virtual-key codes of the left-hand modifier keys, in the order they are pressed.
 pub const VK_LCONTROL: u8 = 0xA2
@@ -16,15 +22,31 @@ pub const VK_LWIN: u8 = 0x5B
 @derive(Copy, Eq, Show)
 pub struct Shortcut {
     pub mods: u8 = 0
-    /// A Windows virtual-key code, or 0 for a modifier-only shortcut.
+    /// A Windows virtual-key code, or 0 for a modifier-only shortcut. Macs use these codes too,
+    /// until the moment a key is sent.
     pub vk: u8 = 0
 }
 
 @derive(Copy, Eq, Show)
 pub struct BadShortcut {}
 
-/// The label of a non-modifier key, or "" when this app cannot name it.
-pub fn key_label(vk: u8) -> str {
+/// The label of a key that a Mac names differently from a PC, or "" for one it does not have.
+/// `.None` when both use the same name.
+priv fn mac_key_label(vk: u8) -> Option<str> {
+    match vk {
+        0x08 => .Some("Delete")
+        0x0D => .Some("Return")
+        0x2E => .Some("Forward Delete")
+        0x13 | 0x14 | 0x2C | 0x2D | 0x5D => .Some("")
+        _ => if vk > 0x83 && vk < 0xBA { .Some("") } else { .None }
+    }
+}
+
+/// The label of a non-modifier key, or "" when this app cannot send it.
+pub fn key_label(vk: u8, os: std.os.Os) -> str {
+    if os is .MacOs {
+        if mac_key_label(vk) is .Some(label) { return label }
+    }
     if (vk >= 0x41 && vk <= 0x5A) || (vk >= 0x30 && vk <= 0x39) {
         let s = ""
         s.push_byte(vk)
@@ -79,11 +101,13 @@ priv fn fold(text: str) -> str {
     std.text.ascii_lower_str(text).replace(" ", "")
 }
 
-priv fn key_from_name(name: str) -> u8 {
+priv fn key_from_name(name: str, os: std.os.Os) -> u8 {
+    let mac = os is .MacOs
     let wanted = match name {
-        "return" => "enter"
+        "return" | "enter" => if mac { "return" } else { "enter" }
+        "backspace" => if mac { "delete" } else { name }
+        "del" => if mac { "forwarddelete" } else { "delete" }
         "escape" => "esc"
-        "del" => "delete"
         "ins" => "insert"
         "pgup" => "pageup"
         "pgdn" => "pagedown"
@@ -91,7 +115,7 @@ priv fn key_from_name(name: str) -> u8 {
     }
     for code in 1..255u64 {
         let vk = code.to_u8()
-        let label = key_label(vk)
+        let label = key_label(vk, os)
         if !label.is_empty() && fold(label) == wanted { return vk }
     }
     0
@@ -99,57 +123,84 @@ priv fn key_from_name(name: str) -> u8 {
 
 pub fn Shortcut.is_empty(s: Shortcut) -> bool { s.mods == 0 && s.vk == 0 }
 
-/// Whether the shortcut can be sent: something to press, and a key this app can name.
-pub fn Shortcut.is_valid(s: Shortcut) -> bool {
-    !s.is_empty() && s.mods < 16 && (s.vk == 0 || !key_label(s.vk).is_empty())
+/// Whether the shortcut can be sent: something to press, and keys the system has.
+pub fn Shortcut.is_valid_on(s: Shortcut, os: std.os.Os) -> bool {
+    if s.is_empty() { return false }
+    if s.mods & MOD_FN != 0 && (s.vk != 0 || !(os is .MacOs)) { return false }
+    s.mods < 32 && (s.vk == 0 || !key_label(s.vk, os).is_empty())
 }
 
+pub fn Shortcut.is_valid(s: Shortcut) -> bool { s.is_valid_on(std.os.target()) }
+
 /// The names of the shortcut's keys in the order they are shown, for example Ctrl, Shift, Z.
-pub fn Shortcut.parts(s: Shortcut) -> Vec<str> {
+/// Macs show modifiers as the symbols on their keys, in the order their menus use.
+pub fn Shortcut.parts_on(s: Shortcut, os: std.os.Os) -> Vec<str> {
+    let mac = os is .MacOs
     let parts: Vec<str> = []
-    if s.mods & MOD_CTRL != 0 { parts.push("Ctrl") }
-    if s.mods & MOD_ALT != 0 { parts.push("Alt") }
-    if s.mods & MOD_SHIFT != 0 { parts.push("Shift") }
-    if s.mods & MOD_WIN != 0 { parts.push("Win") }
-    if s.vk != 0 { parts.push(key_label(s.vk)) }
+    if s.mods & MOD_FN != 0 { parts.push("Fn") }
+    if s.mods & MOD_CTRL != 0 { parts.push(if mac { "⌃" } else { "Ctrl" }) }
+    if s.mods & MOD_ALT != 0 { parts.push(if mac { "⌥" } else { "Alt" }) }
+    if s.mods & MOD_SHIFT != 0 { parts.push(if mac { "⇧" } else { "Shift" }) }
+    if s.mods & MOD_WIN != 0 { parts.push(if mac { "⌘" } else { "Win" }) }
+    if s.vk != 0 { parts.push(key_label(s.vk, os)) }
     parts
 }
 
-/// How the shortcut is shown to the user, for example "Ctrl + Shift + Z".
-pub fn Shortcut.label(s: Shortcut) -> str {
-    std.text.join(s.parts(), " + ")
+pub fn Shortcut.parts(s: Shortcut) -> Vec<str> { s.parts_on(std.os.target()) }
+
+/// How the shortcut is shown to the user, for example "Ctrl + Shift + Z", or "⇧ ⌘ Z" on a Mac.
+pub fn Shortcut.label_on(s: Shortcut, os: std.os.Os) -> str {
+    std.text.join(s.parts_on(os), if os is .MacOs { " " } else { " + " })
 }
 
-/// How the shortcut is stored in the settings file, for example "ctrl+shift+z".
-pub fn Shortcut.to_text(s: Shortcut) -> str {
-    fold(s.label())
+pub fn Shortcut.label(s: Shortcut) -> str { s.label_on(std.os.target()) }
+
+/// How the shortcut is stored in the settings file, for example "ctrl+shift+z" or "cmd+z".
+pub fn Shortcut.to_text_on(s: Shortcut, os: std.os.Os) -> str {
+    let mac = os is .MacOs
+    let names: Vec<str> = []
+    if s.mods & MOD_FN != 0 { names.push("fn") }
+    if s.mods & MOD_CTRL != 0 { names.push("ctrl") }
+    if s.mods & MOD_ALT != 0 { names.push(if mac { "option" } else { "alt" }) }
+    if s.mods & MOD_SHIFT != 0 { names.push("shift") }
+    if s.mods & MOD_WIN != 0 { names.push(if mac { "cmd" } else { "win" }) }
+    if s.vk != 0 { names.push(fold(key_label(s.vk, os))) }
+    std.text.join(names, "+")
 }
 
-/// Reads "ctrl+shift+z", "Win + H" or "enter". Fails on unknown, repeated or missing keys.
-pub fn Shortcut.parse(text: str) -> Shortcut fails { BadShortcut } {
+pub fn Shortcut.to_text(s: Shortcut) -> str { s.to_text_on(std.os.target()) }
+
+/// Reads "ctrl+shift+z", "Win + H", "cmd+z" or "enter". Fails on unknown, repeated or missing
+/// keys, and on keys the system does not have.
+pub fn Shortcut.parse_on(text: str, os: std.os.Os) -> Shortcut fails { BadShortcut } {
     let out = Shortcut {}
     for part in fold(text).split("+") {
         let bit: u8 = match part {
             "ctrl" | "control" => MOD_CTRL
-            "alt" => MOD_ALT
+            "alt" | "option" | "opt" => MOD_ALT
             "shift" => MOD_SHIFT
-            "win" | "windows" => MOD_WIN
+            "win" | "windows" | "cmd" | "command" => MOD_WIN
+            "fn" | "globe" => MOD_FN
             _ => 0
         }
         if bit != 0 {
             if out.mods & bit != 0 { fail BadShortcut {} }
             out.mods |= bit
         } else {
-            let vk = key_from_name(part)
+            let vk = key_from_name(part, os)
             if vk == 0 || out.vk != 0 { fail BadShortcut {} }
             out.vk = vk
         }
     }
-    if out.is_empty() { fail BadShortcut {} }
+    if !out.is_valid_on(os) { fail BadShortcut {} }
     out
 }
 
-/// The virtual keys to press, in order. Release them in reverse.
+pub fn Shortcut.parse(text: str) -> Shortcut fails { BadShortcut } {
+    Shortcut.parse_on(text, std.os.target())?
+}
+
+/// The virtual keys to press on Windows, in order. Release them in reverse.
 pub fn Shortcut.keys(s: Shortcut) -> Vec<u8> {
     let keys: Vec<u8> = []
     if s.mods & MOD_CTRL != 0 { keys.push(VK_LCONTROL) }

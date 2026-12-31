@@ -1,4 +1,4 @@
-/// The Win32 calls this app makes. Handles and pointer-sized values are plain `u64`.
+/// The Win32 calls this app makes on Windows. Handles and pointer-sized values are plain `u64`.
 namespace mickeys
 
 pub const WM_QUIT: u32 = 0x0012
@@ -165,3 +165,14 @@ pub fn own_window(title: str) -> u64 needs { Win } {
 pub fn u16_at(b: [u8], i: u64) -> u32 { b[i].to_u32() | (b[i + 1].to_u32() << 8) }
 pub fn u32_at(b: [u8], i: u64) -> u32 { u16_at(b, i) | (u16_at(b, i + 2) << 16) }
 pub fn u64_at(b: [u8], i: u64) -> u64 { u32_at(b, i).to_u64() | (u32_at(b, i + 4).to_u64() << 32) }
+
+/// Restores the window if it is minimized and brings it to the front. False while it is hidden.
+pub fn win_raise_window() -> bool needs { Win } {
+    let hwnd = own_window(WINDOW_TITLE)
+    if hwnd == 0 || Win.is_window_visible(hwnd) == 0 { return false }
+    if Win.is_iconic(hwnd) != 0 {
+        let _ = Win.show_window(hwnd, SW_RESTORE)
+    }
+    let _ = Win.set_foreground_window(hwnd)
+    true
+}

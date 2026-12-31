@@ -1,4 +1,5 @@
-/// Mic Keys maps the button of an Insta360 wireless microphone to keyboard shortcuts on Windows.
+/// Mic Keys maps the button of an Insta360 wireless microphone to keyboard shortcuts, on
+/// Windows and macOS.
 Package {
     name: "mickeys"
     version: "0.1.0"
@@ -7,6 +8,7 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "motion", source: .Blood }
+        Dep { name: "image", source: .Blood }
     ]
     ffi: Ffi {
         symbols: [
@@ -19,10 +21,16 @@ Package {
             "AllowSetForegroundWindow", "SetForegroundWindow", "IsWindowVisible", "IsIconic",
             "ShowWindow", "GetCursorPos", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu",
             "DestroyMenu", "CreateIcon", "DestroyIcon", "Shell_NotifyIconW", "mickeys_tray_proc",
-            "blood_win_wake_ui"
+            "blood_win_wake_ui",
+            "clock_gettime_nsec_np", "usleep", "calloc", "free", "CFRetain", "CFRelease",
+            "IOHID*", "CFRunLoop*", "CGPreflightPostEventAccess", "CGEvent*",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_getClass", "sel_registerName",
+            "objc_allocateClassPair", "objc_registerClassPair", "class_addMethod", "objc_msgSend",
+            "mickeys_hid_arrived", "mickeys_hid_left", "mickeys_hid_report", "mickeys_orders", "mickeys_menu_pick"
         ]
         // A window app: without the subsystem flag Windows opens a console next to it.
         windows: Link { libs: ["user32", "kernel32", "shell32", "hid"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        macos: Link { frameworks: ["AppKit", "IOKit", "CoreFoundation", "CoreGraphics"] }
     }
     windows: Windows {
         icon: "assets/app.ico"

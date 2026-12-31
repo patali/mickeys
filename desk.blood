@@ -1,0 +1,101 @@
+/// What the window needs from the system it runs on, with one side for Windows and one for a Mac.
+/// Each function tests the system itself, because that is what keeps the other side's calls out
+/// of the program.
+namespace mickeys
+
+/// The lines from the window to the threads that serve it.
+pub struct Desk {
+    /// Windows: the ids of the input thread and the tray thread, once they take messages.
+    input: std.sync.Atomic<u32>
+    tray: std.sync.Atomic<u32>
+    /// Mac: the input thread's orders.
+    orders: Orders
+}
+
+pub fn Desk.new() -> Desk {
+    Desk { input: std.sync.Atomic.new(0u32), tray: std.sync.Atomic.new(0u32), orders: Orders.new() }
+}
+
+/// Brings a copy of the app that is already running to the front. False when there is none. A
+/// Mac does this by itself, before a second copy even starts.
+pub fn hand_over() -> bool needs { Win } {
+    if std.os.target() is .Windows { return show_running_copy() }
+    false
+}
+
+/// The input thread, from start to end.
+pub fn run_input(events: std.sync.Channel<Stamped>, desk: Desk) needs { Win, Mac, MacSym } {
+    if std.os.target() is .Windows { run_engine(events, desk.input) }
+    if std.os.target() is .MacOs { run_mac_engine(events, desk.orders) }
+}
+
+/// The tray thread. A Mac has no use for one: its menu bar icon belongs to the main thread.
+pub fn run_tray_thread(events: std.sync.Channel<Stamped>, desk: Desk) needs { Win, TraySym } {
+    if std.os.target() is .Windows { run_tray(events, desk.tray) }
+}
+
+/// Runs once per turn of the window's loop. On a Mac this looks after the menu bar icon.
+pub fn Desk.on_turn(d: Desk, mut bar: MenuBar, events: std.sync.Channel<Stamped>, visible: bool) needs { Mac, MacSym } {
+    if std.os.target() is .MacOs {
+        if !d.orders.window_up.load(.Acquire) {
+            bar = MenuBar.open()
+            d.orders.window_up.store(true, .Release)
+            let _ = events.send(Stamped { at: mac_now(), event: .TrayReady { ok: bar.is_open() } })
+        }
+        if bar.poll(visible) is .Some(action) {
+            let _ = events.send(Stamped { at: mac_now(), event: .Tray { action } })
+        }
+    }
+}
+
+/// Goes with the window being shown or hidden. A Mac lists the app in the Dock only while its
+/// window is there.
+pub fn desk_on_visible(mut sh: ui.Window, visible: bool) needs { ui.WindowHost, Mac } {
+    if std.os.target() is .MacOs {
+        let _ = sh.set_dock_icon_visible(visible)
+        mac_on_visible(visible)
+    }
+}
+
+/// Whether the threads take orders yet.
+pub fn Desk.is_ready(d: Desk) -> bool {
+    if std.os.target() is .MacOs { return d.orders.run_loop.load(.Acquire) != 0 }
+    d.input.load(.Acquire) != 0 && d.tray.load(.Acquire) != 0
+}
+
+pub fn Desk.push_settings(d: Desk, s: Settings) needs { Win, Mac } {
+    if std.os.target() is .Windows { win_push_settings(d.input.load(.Acquire), s) }
+    if std.os.target() is .MacOs { mac_push_settings(d.orders, s) }
+}
+
+/// Shows in the tray or menu bar whether the app is listening.
+pub fn Desk.show_listening(d: Desk, bar: MenuBar, listening: bool) needs { Win, Mac } {
+    if std.os.target() is .Windows { win_push_tray(d.tray.load(.Acquire), listening) }
+    if std.os.target() is .MacOs { bar.show(listening) }
+}
+
+/// Asks the system for the permission that is missing. Windows needs none.
+pub fn Desk.ask_access(d: Desk) needs { Mac } {
+    if std.os.target() is .MacOs { mac_ask_access(d.orders) }
+}
+
+pub fn Desk.stop(d: Desk) needs { Win, Mac } {
+    if std.os.target() is .Windows {
+        stop_thread(d.input.load(.Acquire))
+        stop_thread(d.tray.load(.Acquire))
+    }
+    if std.os.target() is .MacOs { mac_stop_engine(d.orders) }
+}
+
+/// Brings the window to the front. False while it is hidden.
+pub fn raise_window() -> bool needs { Win, Mac } {
+    if std.os.target() is .Windows { return win_raise_window() }
+    if std.os.target() is .MacOs { return mac_raise_window() }
+    true
+}
+
+/// Whether a Mac's Fn key is down, for the shortcut recorder.
+pub fn fn_down() -> bool needs { Mac } {
+    if std.os.target() is .MacOs { return mac_fn_down() }
+    false
+}

@@ -9,6 +9,13 @@ const KEY_DOWN_MS: i64 = 140
 /// The sizes, in points, of the transmitter's picture and of the app's mark in the title strip.
 pub const MIC_PT: f32 = 72.0
 pub const MARK_PT: f32 = 18.0
+/// The height of the title strip. A Mac's is taller, and has the window's buttons at its left end.
+const TITLE_PT: f32 = 40.0
+const MAC_TITLE_PT: f32 = 52.0
+const MAC_BUTTONS_PT: f32 = 62.0
+/// The size the window opens at, and the smallest one that still fits everything.
+const OPEN_SIZE: ui.Size = ui.Size { w: 480.0, h: 748.0 }
+const LEAST_SIZE: ui.Size = ui.Size { w: 440.0, h: 736.0 }
 
 /// The pictures the window holds: the app's mark, and the connected microphone's transmitter
 /// with its light on, with its light off, and with its button pressed.
@@ -23,6 +30,8 @@ pub struct Art {
 @derive(Copy, Eq)
 pub enum Msg {
     ToggleListening
+    /// Ask macOS for the permission that is missing.
+    AskAccess
     ToggleGesture(u64)
     SetHold { gesture: u64, hold: bool }
     Record(u64)
@@ -52,7 +61,7 @@ pub struct Fired {
 }
 
 pub struct App {
-    pub settings: Settings = Settings {}
+    pub settings: Settings
     /// Whether the input thread is running, and whether it failed to set itself up.
     pub started: bool = false
     pub failed: bool = false
@@ -62,6 +71,11 @@ pub struct App {
     /// The window's pictures, once they have been drawn and handed to it.
     pub art: Option<Art> = .None
     pub volume_taken: bool = false
+    /// Whether macOS lets the app read the receiver's button, and press keys. Windows always does.
+    pub may_listen: bool = true
+    pub may_press: bool = true
+    /// Bumped whenever the user asks for the permission that is missing.
+    pub asks: u64 = 0
     /// The gesture whose shortcut is being recorded, and the modifiers seen so far.
     pub recording: Option<u64> = .None
     pub record_mods: u8 = 0
@@ -119,6 +133,10 @@ priv fn on_event(mut s: App, event: Event, mut cmds: ui.Cmds<Msg>) {
         .VolumeKey { taken } => {
             s.volume_taken = taken
             if !s.settings.listening { s.holding = [false, false, false] }
+        }
+        .Access { listen, post } => {
+            s.may_listen = listen
+            s.may_press = post
         }
         .Receiver { connected, model, .. } => {
             s.receiver = connected
@@ -181,6 +199,7 @@ priv fn on_event(mut s: App, event: Event, mut cmds: ui.Cmds<Msg>) {
 pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .ToggleListening => s.settings.listening = !s.settings.listening
+        .AskAccess => s.asks += 1
         .ToggleGesture(i) => s.settings.bindings[i].enabled = !s.settings.bindings[i].enabled
         .SetHold { gesture, hold } => s.settings.bindings[gesture].hold = hold
         .Record(i) => {
@@ -206,7 +225,9 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetWindow(ms) => s.settings.window_ms = std.num.clamp(ms, WINDOW_MIN_MS, WINDOW_MAX_MS)
         .ToggleInstant => s.settings.instant = !s.settings.instant
         .Reset => {
-            s.settings = Settings { listening: s.settings.listening }
+            let listening = s.settings.listening
+            s.settings = Settings.defaults()
+            s.settings.listening = listening
             s.recording = .None
             s.note = ""
         }
@@ -232,12 +253,27 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
+/// Whether macOS is still keeping the app from its work.
+priv fn needs_access(s: App) -> bool { !s.may_listen || !s.may_press }
+
+/// The size the window opens at, and its smallest size.
+pub fn window_sizes() -> (ui.Size, ui.Size) {
+    let more = title_height() - TITLE_PT
+    (ui.Size { w: OPEN_SIZE.w, h: OPEN_SIZE.h + more }, ui.Size { w: LEAST_SIZE.w, h: LEAST_SIZE.h + more })
+}
+
+priv fn title_height() -> f32 {
+    if std.os.target() is .MacOs { MAC_TITLE_PT } else { TITLE_PT }
+}
+
 priv fn status(s: App) -> (u32, str, str) {
     if s.failed { return (AMBER, "Not running", "Could not start watching for the receiver.") }
     if !s.started { return (SUBTLE, "Starting", "") }
+    if !s.may_listen { return (AMBER, "Needs permission", "Allow Input Monitoring, so the button can be read.") }
+    if !s.may_press { return (AMBER, "Needs permission", "Allow Accessibility, so shortcuts can be sent.") }
     if !s.receiver { return (SUBTLE, "No receiver", "Plug in the microphone's receiver to start.") }
     if !s.settings.listening { return (AMBER, "Paused", "The button changes the volume as usual.") }
-    if !s.volume_taken { return (AMBER, "Listening", "Another app holds Volume Up, so presses also change the volume.") }
+    if !s.volume_taken { return (AMBER, "Listening", "Another app holds the button, so presses also change the volume.") }
     if !s.model.is_tested() { return (AMBER, "Listening", "This model's button is untested.") }
     (GREEN, "Listening", "Press the button on the transmitter.")
 }
@@ -252,7 +288,7 @@ priv fn activity(s: App) -> Option<str> {
             .Sent => "$name: sent $keys"
             .Held => "$name: holding $keys"
             .Released => "$name: released $keys"
-            .Blocked => "$name: Windows blocked $keys in this window"
+            .Blocked => if std.os.target() is .MacOs { "$name: macOS blocked $keys" } else { "$name: Windows blocked $keys in this window" }
         })
     }
     if s.pips > 0 {
@@ -266,7 +302,10 @@ priv fn activity(s: App) -> Option<str> {
 /// The window's own title bar: the app's mark and name, in the strip the window is dragged by.
 priv fn title_strip(s: App, mut v: ui.View<Msg>) {
     let name = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(ink(MUTED)) })
-    v.row("title", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 9.0 }) { mut v =>
+    let past = v.style(ui.Style {
+        pad: ui.Insets { left: if std.os.target() is .MacOs { MAC_BUTTONS_PT } else { 0.0 }, top: 0.0, right: 0.0, bottom: 0.0 }
+    })
+    v.row("title", ui.Box { h: .Fixed { pt: title_height() }, align: .Center, gap: 9.0, style: past }) { mut v =>
         picture(mut v, "mark", MARK_PT, if s.art is .Some(art) { .Some(art.mark) } else { .None }, false, 1.0)
         v.text("name", WINDOW_TITLE, name)
     }
@@ -296,7 +335,7 @@ priv fn mic_picture(s: App, live: bool) -> Option<ui.ImageId> {
 /// one, what the app is doing, and the button that starts and pauses it.
 priv fn hero(s: App, mut v: ui.View<Msg>) {
     let (dot, word, detail) = status(s)
-    let live = s.started && s.receiver && s.settings.listening
+    let live = s.started && s.receiver && s.settings.listening && !needs_access(s)
     let line = activity(s)
     let panel = v.style(ui.Style {
         radius: 18.0, corners: .Squircle, pad: ui.Insets { left: 14.0, top: 14.0, right: 18.0, bottom: 14.0 }
@@ -328,8 +367,12 @@ priv fn hero(s: App, mut v: ui.View<Msg>) {
             v.text("line", line ?? detail, line_st)
         }
         v.col("side", ui.Box { w: .Hug, gap: 12.0, align: .End }) { mut v =>
-            let label = if s.settings.listening { "Pause" } else { "Start" }
-            action_button(mut v, "listen", label, !s.settings.listening, .ToggleListening)
+            if needs_access(s) {
+                action_button(mut v, "access", "Allow…", true, .AskAccess)
+            } else {
+                let label = if s.settings.listening { "Pause" } else { "Start" }
+                action_button(mut v, "listen", label, !s.settings.listening, .ToggleListening)
+            }
             pips(s, mut v)
         }
     }
@@ -352,11 +395,12 @@ priv fn recorder(s: App, gesture: u64, mut v: ui.View<Msg>) {
     let plus = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(SUBTLE)) })
     v.row("keys", ui.Box { w: .Hug, min_h: 38.0, gap: 5.0, align: .Center, style: frame }) { mut v =>
         for i in 0..parts.len() {
-            if i > 0 { v.text("plus$i", "+", plus) }
+            // Macs write a shortcut's keys side by side.
+            if i > 0 && !(std.os.target() is .MacOs) { v.text("plus$i", "+", plus) }
             keycap(mut v, i, parts[i])
         }
         if recording {
-            v.text("hint", if parts.is_empty() { "Press a shortcut…" } else { "+ …" }, hint)
+            v.text("hint", if parts.is_empty() { "Press a shortcut…" } else { "…" }, hint)
         } else if parts.is_empty() {
             v.text("hint", "Click to set", hint)
         }
@@ -493,7 +537,8 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
             v.row("foot", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 quiet_button(mut v, "reset", "Reset to defaults", .Reset)
                 v.space()
-                if s.tray { v.text("tray", "Closing keeps it running in the tray.", foot) }
+                let where = if std.os.target() is .MacOs { "menu bar" } else { "tray" }
+                if s.tray { v.text("tray", "Closing keeps it running in the $where.", foot) }
                 quiet_button(mut v, "quit", "Quit", .Quit)
             }
         }

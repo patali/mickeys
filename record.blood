@@ -3,9 +3,14 @@ namespace mickeys
 
 /// The toolkit names modifiers after their macOS counterparts. On Windows, Ctrl arrives as `cmd`,
 /// Alt as `opt` and the Windows key as `ctrl`.
-pub fn mods_from(m: ui.Mods) -> u8 {
-    (if m.cmd { MOD_CTRL } else { 0 }) | (if m.opt { MOD_ALT } else { 0 }) | (if m.shift { MOD_SHIFT } else { 0 }) | (if m.ctrl { MOD_WIN } else { 0 })
+pub fn mods_from_on(m: ui.Mods, os: std.os.Os) -> u8 {
+    let mac = os is .MacOs
+    let on_cmd = if mac { MOD_WIN } else { MOD_CTRL }
+    let on_ctrl = if mac { MOD_CTRL } else { MOD_WIN }
+    (if m.cmd { on_cmd } else { 0 }) | (if m.opt { MOD_ALT } else { 0 }) | (if m.shift { MOD_SHIFT } else { 0 }) | (if m.ctrl { on_ctrl } else { 0 })
 }
+
+pub fn mods_from(m: ui.Mods) -> u8 { mods_from_on(m, std.os.target()) }
 
 /// The virtual key that types a character on a US keyboard, or 0.
 pub fn char_vk(ch: u32) -> u8 {

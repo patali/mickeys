@@ -1,0 +1,432 @@
+/// The input thread on a Mac. It opens the receiver through the system's HID manager and presses
+/// the shortcut bound to each gesture.
+///
+/// While the app is listening it seizes the receiver, so the Volume Up that every press sends
+/// reaches this app alone and the volume stays put. Nothing else is seized: the volume keys of a
+/// keyboard are never touched. Paused, the receiver is opened without that, and its button
+/// changes the volume as it would without the app.
+namespace mickeys
+
+/// Room for one report from the receiver. Its longest one is 64 bytes.
+const REPORT_ROOM: u64 = 256
+/// How often to look again while macOS has not let the app do its work yet.
+const RETRY_S: f64 = 1.0
+const FOREVER_S: f64 = 1.0e9
+const NAME_KEY: str = "Product"
+const VENDOR_KEY: str = "VendorID"
+const PAIRS_KEY: str = "DeviceUsagePairs"
+
+/// What the window tells the input thread. The window writes here and then signals `source`,
+/// which makes the thread read all of it.
+pub struct Orders {
+    /// The thread's run loop and its signal, once it takes orders.
+    pub run_loop: std.sync.Atomic<u64>
+    pub source: std.sync.Atomic<u64>
+    /// The packed binding of each gesture.
+    pub single: std.sync.Atomic<u64>
+    pub double: std.sync.Atomic<u64>
+    pub triple: std.sync.Atomic<u64>
+    pub window_ms: std.sync.Atomic<u64>
+    pub instant: std.sync.Atomic<bool>
+    pub listening: std.sync.Atomic<bool>
+    /// Counts how often the user has asked for a missing permission.
+    pub asks: std.sync.Atomic<u64>
+    pub stop: std.sync.Atomic<bool>
+    /// Whether the window's event loop exists, so that it can be woken.
+    pub window_up: std.sync.Atomic<bool>
+}
+
+pub fn Orders.new() -> Orders {
+    Orders {
+        run_loop: std.sync.Atomic.new(0u64)
+        source: std.sync.Atomic.new(0u64)
+        single: std.sync.Atomic.new(0u64)
+        double: std.sync.Atomic.new(0u64)
+        triple: std.sync.Atomic.new(0u64)
+        window_ms: std.sync.Atomic.new(WINDOW_DEFAULT_MS)
+        instant: std.sync.Atomic.new(false)
+        listening: std.sync.Atomic.new(false)
+        asks: std.sync.Atomic.new(0u64)
+        stop: std.sync.Atomic.new(false)
+        window_up: std.sync.Atomic.new(false)
+    }
+}
+
+/// Something a HID callback saw. The callbacks run inside the thread's run loop and only take
+/// notes, which the thread reads once the run loop returns.
+@derive(Copy)
+priv enum HidNote {
+    Arrived { device: u64 }
+    Left { device: u64 }
+    Report { device: u64, id: u8, len: u8, words: [u64; 4] }
+}
+
+priv fn take_note(notes: u64, note: HidNote) needs { Mac } {
+    let _ = std.hot.try_with_box_mut(notes, |mut list: Vec<HidNote>| { list.push(note) })
+    Mac.run_loop_stop(Mac.run_loop())
+}
+
+@target(os: "macos")
+@c_fn("mickeys_hid_arrived")
+pub fn hid_arrived(notes: u64, result: i32, sender: u64, device: u64) needs { Mac } {
+    let _ = result
+    let _ = sender
+    take_note(notes, .Arrived { device })
+}
+
+@target(os: "macos")
+@c_fn("mickeys_hid_left")
+pub fn hid_left(notes: u64, result: i32, sender: u64, device: u64) needs { Mac } {
+    let _ = result
+    let _ = sender
+    take_note(notes, .Left { device })
+}
+
+/// `report` starts with the report's id.
+@target(os: "macos")
+@c_fn("mickeys_hid_report")
+pub fn hid_report(notes: u64, result: i32, device: u64, kind: u32, id: u32, report: [u8]) needs { Mac } {
+    let _ = kind
+    if result != 0 || report.len() < 2 { return }
+    let len = std.num.min(report.len() - 1, 255).to_u8()
+    take_note(notes, .Report { device, id: (id & 0xFF).to_u8(), len, words: pack_report(report[1..report.len()]) })
+}
+
+/// Called for `Orders.source`. Being called is the whole point: it makes the run loop return.
+@target(os: "macos")
+@c_fn("mickeys_orders")
+pub fn orders_arrived(info: u64) { let _ = info }
+
+@derive(Copy, Eq)
+priv enum Hold {
+    Closed
+    /// Open, with its reports also going to the system.
+    Shared
+    Seized
+}
+
+/// A receiver that is plugged in.
+@derive(Copy)
+priv struct Plugged {
+    device: u64
+    /// Where the system writes its reports.
+    buffer: u64
+    model: Model
+    channels: u64
+    hold: Hold = .Closed
+    /// Its button byte from the last report.
+    bits: u8 = 0
+}
+
+priv struct MacEngine {
+    hands: Hands
+    plugged: Vec<Plugged> = []
+    model: Model = .Air
+    /// What macOS lets this app do.
+    listen: bool = false
+    post: bool = false
+    asks: u64 = 0
+    /// The box the callbacks leave their notes in.
+    notes: u64 = 0
+    mode: u64 = 0
+}
+
+priv fn tell(events: std.sync.Channel<Stamped>, orders: Orders, event: Event) needs { Mac } {
+    let _ = events.send(Stamped { at: mac_now(), event })
+    if orders.window_up.load(.Acquire) { mac_wake() }
+}
+
+/// The text of a device's property, or "" when it has none.
+priv fn hid_text(device: u64, key: str) -> str needs { Mac } {
+    let value = Mac.hid_property(device, ns_string(key))
+    if value == 0 { return "" }
+    let .Some(text) = Mac.ask_text(value, Mac.sel(c"UTF8String")) else { return "" }
+    let read = try text.to_str()
+    if read is .Ok(found) { found } else { "" }
+}
+
+/// Lets go of a receiver, or takes it, so that it is held the way it should be.
+priv fn set_hold(e: MacEngine, mut p: Plugged, want: Hold) needs { Mac, MacSym } {
+    if p.hold == want { return }
+    let here = Mac.run_loop()
+    if p.hold != .Closed {
+        Mac.hid_unschedule(p.device, here, e.mode)
+        let _ = Mac.hid_close(p.device, if p.hold == .Seized { HID_SEIZE } else { HID_SHARED })
+        p.hold = .Closed
+        p.bits = 0
+    }
+    if want == .Closed { return }
+    if want == .Seized && Mac.hid_open(p.device, HID_SEIZE) == 0 {
+        p.hold = .Seized
+    } else if Mac.hid_open(p.device, HID_SHARED) == 0 {
+        // Better to act on presses and leave the volume moving than to do nothing.
+        p.hold = .Shared
+    } else {
+        return
+    }
+    Mac.hid_on_report(p.device, p.buffer, REPORT_ROOM.to_i64(), MacSym.report(), e.notes)
+    Mac.hid_schedule(p.device, here, e.mode)
+}
+
+/// How the receiver should be held right now. It is only kept from the system while this app
+/// can do something with a press.
+priv fn wanted(e: MacEngine) -> Hold {
+    if !e.listen { return .Closed }
+    if e.hands.settings.listening && e.post { .Seized } else { .Shared }
+}
+
+/// Whether every receiver in view is held the way it should be.
+priv fn is_settled(e: MacEngine) -> bool {
+    let want = wanted(e)
+    for p in e.plugged {
+        if p.hold != want { return false }
+    }
+    true
+}
+
+/// Brings every receiver to the way it should be held, and says whether that worked.
+priv fn settle(mut e: MacEngine, events: std.sync.Channel<Stamped>, orders: Orders) needs { Mac, MacSym } {
+    let want = wanted(e)
+    for i in 0..e.plugged.len() {
+        let p = e.plugged[i]
+        set_hold(e, mut p, want)
+        e.plugged[i] = p
+    }
+    tell(events, orders, .VolumeKey { taken: want == .Seized && is_settled(e) })
+}
+
+priv fn tell_receiver(e: MacEngine, events: std.sync.Channel<Stamped>, orders: Orders) needs { Mac } {
+    let channels: u64 = 0
+    for p in e.plugged { channels += p.channels }
+    tell(events, orders, .Receiver { connected: !e.plugged.is_empty(), channels, model: e.model })
+}
+
+priv fn on_arrival(mut e: MacEngine, events: std.sync.Channel<Stamped>, orders: Orders, device: u64) needs { Mac, MacSym } {
+    for p in e.plugged {
+        if p.device == device { return }
+    }
+    // The button is in the Consumer Control collection. A device without one is no receiver.
+    if !Mac.hid_conforms(device, 0x0C, 0x01) { return }
+    let .Some(model) = model_from_name(hid_text(device, NAME_KEY)) else { return }
+    let pairs = Mac.hid_property(device, ns_string(PAIRS_KEY))
+    let _ = Mac.retain(device)
+    e.plugged.push(Plugged {
+        device, model
+        buffer: Mac.alloc(1, REPORT_ROOM)
+        channels: Mac.send(pairs, Mac.sel(c"count"))
+    })
+    e.model = model
+    tell_receiver(e, events, orders)
+    settle(mut e, events, orders)
+}
+
+/// Forgets the receivers a test picks, letting go of each one first.
+priv fn drop_plugged(mut e: MacEngine, device: Option<u64>) -> bool needs { Mac, MacSym } {
+    let kept: Vec<Plugged> = []
+    let before = e.plugged.len()
+    for i in 0..before {
+        let p = e.plugged[i]
+        if device is .Some(one) && p.device != one {
+            kept.push(p)
+            continue
+        }
+        set_hold(e, mut p, .Closed)
+        Mac.free(p.buffer)
+        Mac.release(p.device)
+    }
+    e.plugged = move kept
+    e.plugged.len() != before
+}
+
+priv fn fire_gesture(mut e: MacEngine, events: std.sync.Channel<Stamped>, orders: Orders, gesture: u64) needs { Win, Mac } {
+    let outcome = e.hands.fire(gesture)
+    tell(events, orders, .Gesture { index: gesture, outcome })
+}
+
+priv fn on_report(
+    mut e: MacEngine, events: std.sync.Channel<Stamped>, orders: Orders,
+    device: u64, id: u8, len: u8, words: [u64; 4],
+) needs { Win, Mac } {
+    if id != MIC_REPORT {
+        tell(events, orders, .Report { id, len, words })
+        return
+    }
+    let bits = (words[0] & 0xFF).to_u8()
+    let pressed: u8 = 0
+    for i in 0..e.plugged.len() {
+        let p = e.plugged[i]
+        if p.device == device {
+            pressed = bits & (p.bits ^ 0xFF)
+            p.bits = bits
+            e.plugged[i] = p
+        }
+    }
+    if pressed & 0xFE != 0 { tell(events, orders, .Other { bits: pressed & 0xFE }) }
+    if pressed & 1 == 0 { return }
+    tell(events, orders, .Click)
+    if !e.hands.settings.listening { return }
+    if e.hands.press(mac_now()) is .Some(gesture) { fire_gesture(mut e, events, orders, gesture) }
+}
+
+/// Reads the callbacks' notes.
+priv fn read_notes(mut e: MacEngine, events: std.sync.Channel<Stamped>, orders: Orders) needs { Win, Mac, MacSym } {
+    let found = std.hot.try_with_box_mut(e.notes, |mut list: Vec<HidNote>| {
+        let all = move list
+        list = []
+        all
+    })
+    let .Some(notes) = found else { return }
+    for note in notes {
+        match note {
+            .Arrived { device } => on_arrival(mut e, events, orders, device)
+            .Left { device } => {
+                if drop_plugged(mut e, .Some(device)) { tell_receiver(e, events, orders) }
+            }
+            .Report { device, id, len, words } => on_report(mut e, events, orders, device, id, len, words)
+        }
+    }
+}
+
+/// Asks for the first permission that is missing. macOS shows its own question the first time.
+/// After that it stays silent, so the settings page to change it on is opened instead.
+priv fn ask_access() needs { Mac } {
+    let kind = if Mac.check_access(ACCESS_LISTEN) != ACCESS_GRANTED { ACCESS_LISTEN } else { ACCESS_POST }
+    if Mac.check_access(kind) == ACCESS_UNKNOWN {
+        let _ = Mac.request_access(kind)
+        return
+    }
+    let page = if kind == ACCESS_LISTEN { "Privacy_ListenEvent" } else { "Privacy_Accessibility" }
+    let link = ns_string("x-apple.systempreferences:com.apple.preference.security?$page")
+    let url = Mac.send_one(Mac.class(c"NSURL"), Mac.sel(c"URLWithString:"), link)
+    let desk = Mac.send(Mac.class(c"NSWorkspace"), Mac.sel(c"sharedWorkspace"))
+    let _ = Mac.send_one(desk, Mac.sel(c"openURL:"), url)
+}
+
+/// Looks at what macOS allows, and acts on a change. Permissions can be given or taken away at
+/// any time, and nothing announces it.
+priv fn check_access(mut e: MacEngine, events: std.sync.Channel<Stamped>, orders: Orders, first: bool) needs { Mac, MacSym } {
+    let listen = Mac.check_access(ACCESS_LISTEN) == ACCESS_GRANTED
+    let post = Mac.may_post()
+    if !first && listen == e.listen && post == e.post { return }
+    e.listen = listen
+    e.post = post
+    tell(events, orders, .Access { listen, post })
+    settle(mut e, events, orders)
+}
+
+/// Takes over the window's settings.
+priv fn read_orders(mut e: MacEngine, events: std.sync.Channel<Stamped>, orders: Orders) needs { Win, Mac, MacSym } {
+    e.hands.settings.bindings = [
+        Binding.unpack(orders.single.load(.Acquire)),
+        Binding.unpack(orders.double.load(.Acquire)),
+        Binding.unpack(orders.triple.load(.Acquire)),
+    ]
+    e.hands.set_pace(orders.window_ms.load(.Acquire), orders.instant.load(.Acquire))
+    let listening = orders.listening.load(.Acquire)
+    if listening != e.hands.settings.listening {
+        e.hands.settings.listening = listening
+        if !listening {
+            e.hands.release_all()
+            e.hands.presses.reset()
+        }
+        settle(mut e, events, orders)
+    }
+    let asks = orders.asks.load(.Acquire)
+    if asks != e.asks {
+        e.asks = asks
+        ask_access()
+    }
+}
+
+/// The devices to look at: anything with a vendor id a receiver may carry.
+priv fn likely_devices() -> u64 needs { Mac } {
+    let list = Mac.send(Mac.class(c"NSMutableArray"), Mac.sel(c"array"))
+    for vendor in MIC_VENDORS {
+        let one = Mac.send_two(
+            Mac.class(c"NSDictionary"), Mac.sel(c"dictionaryWithObject:forKey:"), ns_number(vendor.to_u64()), ns_string(VENDOR_KEY),
+        )
+        let _ = Mac.send_one(list, Mac.sel(c"addObject:"), one)
+    }
+    list
+}
+
+/// Runs until `orders.stop` is set.
+pub fn run_mac_engine(events: std.sync.Channel<Stamped>, orders: Orders) needs { Win, Mac, MacSym } {
+    let pool = Mac.pool_push()
+    let idle = Settings.defaults().all_off()
+    idle.listening = false
+    let e = MacEngine { hands: Hands { settings: idle } }
+    let box = std.hot.try_box_new<Vec<HidNote>>([])
+    if box is .Ok(raw) { e.notes = raw }
+    // Modes are compared by their text, so this names the default one.
+    e.mode = Mac.retain(ns_string("kCFRunLoopDefaultMode"))
+    let here = Mac.run_loop()
+    let source = Mac.source_create(0, 0, RunLoopSource { perform: MacSym.orders().raw() })
+    Mac.source_add(here, source, e.mode)
+    let manager = Mac.hid_manager(0, 0)
+    if manager != 0 {
+        Mac.hid_match(manager, likely_devices())
+        Mac.hid_on_arrival(manager, MacSym.arrived(), e.notes)
+        Mac.hid_on_removal(manager, MacSym.left(), e.notes)
+        Mac.hid_schedule_manager(manager, here, e.mode)
+    }
+    orders.source.store(source, .Release)
+    orders.run_loop.store(here, .Release)
+    tell(events, orders, .Started { ok: manager != 0 && e.notes != 0 })
+    check_access(mut e, events, orders, true)
+    Mac.pool_pop(pool)
+
+    while !orders.stop.load(.Acquire) {
+        let turn = Mac.pool_push()
+        let wait = if e.hands.presses.is_waiting() {
+            e.hands.presses.remaining(mac_now()).to_f64() / 1000.0
+        } else if !e.listen || !e.post || !is_settled(e) {
+            RETRY_S
+        } else {
+            FOREVER_S
+        }
+        let _ = Mac.run_loop_run(e.mode, wait, true)
+        read_orders(mut e, events, orders)
+        check_access(mut e, events, orders, false)
+        read_notes(mut e, events, orders)
+        if e.hands.expire(mac_now()) is .Some(gesture) { fire_gesture(mut e, events, orders, gesture) }
+        Mac.pool_pop(turn)
+    }
+    e.hands.release_all()
+    let _ = drop_plugged(mut e, .None)
+    if manager != 0 {
+        Mac.hid_unschedule_manager(manager, here, e.mode)
+        Mac.release(manager)
+    }
+    Mac.source_invalidate(source)
+    Mac.release(source)
+    Mac.release(e.mode)
+    let _ = std.hot.try_box_drop<Vec<HidNote>>(e.notes)
+}
+
+/// Makes the input thread read its orders.
+priv fn signal_orders(orders: Orders) needs { Mac } {
+    Mac.source_signal(orders.source.load(.Acquire))
+    Mac.run_loop_wake(orders.run_loop.load(.Acquire))
+}
+
+pub fn mac_push_settings(orders: Orders, s: Settings) needs { Mac } {
+    orders.single.store(s.bindings[0].pack(), .Release)
+    orders.double.store(s.bindings[1].pack(), .Release)
+    orders.triple.store(s.bindings[2].pack(), .Release)
+    orders.window_ms.store(s.window_ms, .Release)
+    orders.instant.store(s.instant, .Release)
+    orders.listening.store(s.listening, .Release)
+    signal_orders(orders)
+}
+
+/// Has the input thread ask macOS for a permission it is missing.
+pub fn mac_ask_access(orders: Orders) needs { Mac } {
+    let _ = orders.asks.fetch_add(1, .AcqRel)
+    signal_orders(orders)
+}
+
+pub fn mac_stop_engine(orders: Orders) needs { Mac } {
+    orders.stop.store(true, .Release)
+    signal_orders(orders)
+}

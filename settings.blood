@@ -22,13 +22,27 @@ pub struct Settings {
     pub window_ms: u64 = WINDOW_DEFAULT_MS
     /// Act on every press as it arrives, instead of waiting to see whether more presses follow.
     pub instant: bool = false
-    pub bindings: [Binding; 3] = [
-        Binding { shortcut: Shortcut { mods: MOD_WIN, vk: 0x48 } },
-        Binding { shortcut: Shortcut { vk: 0x0D } },
-        // Off to start with: while it is on, two presses have to wait to see if a third follows.
-        Binding { enabled: false, shortcut: Shortcut { mods: MOD_CTRL, vk: 0x5A } },
-    ]
+    pub bindings: [Binding; 3]
 }
+
+/// The settings a new user starts with: dictation, then Enter, then undo. Windows opens its own
+/// dictation with Win + H. A Mac has no such fixed shortcut, so there it is Fn, which the
+/// dictation apps for it listen for.
+pub fn Settings.defaults_on(os: std.os.Os) -> Settings {
+    let mac = os is .MacOs
+    let dictate = if mac { Shortcut { mods: MOD_FN } } else { Shortcut { mods: MOD_WIN, vk: 0x48 } }
+    let undo = Shortcut { mods: if mac { MOD_WIN } else { MOD_CTRL }, vk: 0x5A }
+    Settings {
+        bindings: [
+            Binding { shortcut: dictate },
+            Binding { shortcut: Shortcut { vk: 0x0D } },
+            // Off to start with: while it is on, two presses have to wait to see if a third follows.
+            Binding { enabled: false, shortcut: undo },
+        ]
+    }
+}
+
+pub fn Settings.defaults() -> Settings { Settings.defaults_on(std.os.target()) }
 
 /// The settings file layout. Kept flat and textual so it is easy to read and edit by hand.
 @derive(std.Json)
@@ -56,7 +70,7 @@ pub fn Binding.pack(b: Binding) -> u64 {
 pub fn Binding.unpack(bits: u64) -> Binding {
     Binding {
         enabled: bits & 0x1_0000 != 0
-        shortcut: Shortcut { mods: (bits & 0x0F).to_u8(), vk: ((bits >> 8) & 0xFF).to_u8() }
+        shortcut: Shortcut { mods: (bits & 0x1F).to_u8(), vk: ((bits >> 8) & 0xFF).to_u8() }
         hold: bits & 0x2_0000 != 0
     }
 }
@@ -109,7 +123,7 @@ priv fn read_binding(text: str, enabled: bool, hold: bool, fallback: Binding, mu
 /// Reads a settings file. A file that cannot be trusted comes back with every gesture switched
 /// off, so a damaged file can never start sending Enter on its own.
 pub fn Settings.from_json(text: str) -> Settings {
-    let base = Settings {}
+    let base = Settings.defaults()
     let decoded = try std.json.decode<SettingsFile>(text)
     let .Ok(file) = decoded else { return base.all_off() }
     let ok = true
@@ -135,7 +149,12 @@ pub fn Settings.all_off(s: Settings) -> Settings {
     out
 }
 
+/// The folder the settings are kept in, where each system expects an app's own files.
 pub fn settings_dir() -> str needs { std.sys.Env } {
+    if std.os.target() is .MacOs {
+        let home = std.sys.Env.var("HOME") ?? "."
+        return std.path.join(home, "Library/Application Support/MicKeys")
+    }
     let base = std.sys.Env.var("APPDATA") ?? "."
     std.path.join(base, "MicKeys")
 }
@@ -149,7 +168,7 @@ pub fn Settings.load() -> Settings needs { std.sys.Env, std.sys.Fs } {
     let text: Option<str> = try std.sys.Fs.read_text(settings_path())
     match text {
         .Some(found) => Settings.from_json(found)
-        .None => Settings {}
+        .None => Settings.defaults()
     }
 }
 

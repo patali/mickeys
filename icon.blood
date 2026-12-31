@@ -1,10 +1,16 @@
-/// Writes `assets/app.ico`, the icon built into the executable, from the same drawing code as
-/// the tray icon. Run it from the project folder after changing the drawing:
+/// Writes `assets/app.ico` and `assets/app.icns`, the icons of the Windows and the Mac app, from
+/// the same drawing code as the window's pictures. Run it from the project folder after changing
+/// the drawing:
 ///
 ///     blood run mickeys.icon.main
 namespace mickeys.icon
 
 const SIZES: [u64; 8] = [16, 20, 24, 32, 40, 48, 64, 256]
+/// The pictures in the Mac icon: the name each one goes by in the file, and its size in pixels.
+const MAC_SIZES: [(str, u64); 8] = [
+    ("ic11", 32), ("ic12", 64), ("ic07", 128), ("ic13", 256),
+    ("ic08", 256), ("ic14", 512), ("ic09", 512), ("ic10", 1024),
+]
 
 priv fn push_u16(mut out: Vec<u8>, x: u64) {
     out.push((x & 0xFF).to_u8())
@@ -40,7 +46,29 @@ priv fn image(size: u64) -> Vec<u8> {
     out
 }
 
-pub fn main() needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Appends a length the way an .icns file stores it, highest byte first.
+priv fn push_size(mut out: Vec<u8>, x: u64) {
+    for i in 0..4u64 { out.push(((x >> (24 - 8 * i)) & 0xFF).to_u8()) }
+}
+
+/// The .icns file: PNG pictures, each behind its name and its length.
+priv fn mac_file() -> Vec<u8> fails { image.Error } {
+    let body: Vec<u8> = []
+    for (name, size) in MAC_SIZES {
+        let side = size.to_u32()
+        let png = image.png_encode(image.Image { w: side, h: side, pixels: mickeys.mac_icon_rgba(size) })?
+        body.push_bytes(name)
+        push_size(mut body, png.len() + 8)
+        body.push_bytes(png)
+    }
+    let out: Vec<u8> = []
+    out.push_bytes("icns")
+    push_size(mut out, body.len() + 8)
+    out.push_bytes(body)
+    out
+}
+
+pub fn main() needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
     let images: Vec<Vec<u8>> = []
     for size in SIZES { images.push(image(size)) }
     let out: Vec<u8> = []
@@ -65,4 +93,5 @@ pub fn main() needs { std.sys.Fs } fails { std.sys.IoError } {
         for b in one { out.push(b) }
     }
     std.sys.Fs.write("assets/app.ico", out)?
+    std.sys.Fs.write("assets/app.icns", mac_file()?)?
 }

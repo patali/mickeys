@@ -1,8 +1,10 @@
 namespace mickeys
 
 test "a shortcut lists its keys in the order they are shown" {
-    assert (Shortcut { mods: MOD_CTRL | MOD_SHIFT, vk: 0x5A }).parts() == ["Ctrl", "Shift", "Z"]
-    assert (Shortcut { vk: 0x0D }).parts() == ["Enter"]
+    let redo = Shortcut { mods: MOD_CTRL | MOD_SHIFT, vk: 0x5A }
+    assert redo.parts_on(.Windows) == ["Ctrl", "Shift", "Z"]
+    assert redo.parts_on(.MacOs) == ["⌃", "⇧", "Z"]
+    assert (Shortcut { vk: 0x0D }).parts_on(.Windows) == ["Enter"]
     assert (Shortcut {}).parts().is_empty()
 }
 

@@ -1,0 +1,90 @@
+/// What the input thread and the tray or menu bar icon tell the window, on every system.
+namespace mickeys
+
+/// USB ids of the Insta360 Mic Air receiver.
+pub const MIC_VENDOR: u32 = 0x10D6
+pub const MIC_PRODUCT: u32 = 0x4803
+/// The vendor ids a receiver may carry: that of the chip in the Mic Air's receiver, and
+/// Insta360's own.
+pub const MIC_VENDORS: [u32; 2] = [MIC_VENDOR, 0x2E1A]
+/// The Mic Air's Consumer Control input report: this id, then one byte of buttons with Volume Up
+/// in bit 0. Other models are assumed to send the same; none has been tried.
+pub const MIC_REPORT: u8 = 6
+/// How many bytes of any other report the trace keeps.
+pub const REPORT_KEEP: u64 = 32
+
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    /// The gesture is switched off or has no shortcut.
+    Unbound
+    Sent
+    /// The shortcut is now held down.
+    Held
+    Released
+    /// The system refused the keys. Windows does while the focused window runs as administrator,
+    /// and a Mac does until the app has the Accessibility permission.
+    Blocked
+}
+
+/// What the input thread tells the window.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    /// The thread is running, or could not set itself up.
+    Started { ok: bool }
+    /// Listening changed. `taken` is whether the button's own Volume Up is kept from the system.
+    VolumeKey { taken: bool }
+    /// What macOS lets this app do: read the receiver's button, and press keys.
+    Access { listen: bool, post: bool }
+    /// The receiver came or went. `channels` counts its HID collections in view: four when whole.
+    /// `model` is the microphone it belongs to, or the last one seen once it has gone.
+    Receiver { connected: bool, channels: u64, model: Model }
+    /// The transmitter button was pressed.
+    Click
+    /// The receiver reported a button this app does not use.
+    Other { bits: u8 }
+    /// The receiver sent a report from one of its other collections. `len` is its length without
+    /// the id, and `words` holds its first 32 bytes, lowest byte first.
+    Report { id: u8, len: u8, words: [u64; 4] }
+    Gesture { index: u64, outcome: Outcome }
+    /// A Volume Up key was caught. `swallowed` means the receiver's button caused it.
+    VolumeUp { swallowed: bool }
+    /// The icon in the tray or menu bar is in place, or the system would not take it.
+    TrayReady { ok: bool }
+    Tray { action: TrayAction }
+}
+
+/// What the user asked for through the icon in the tray or menu bar.
+@derive(Copy, Eq, Show)
+pub enum TrayAction {
+    Open
+    ToggleListening
+    Quit
+}
+
+/// An event with the input thread's clock, in milliseconds since the system started.
+@derive(Copy, Eq, Show)
+pub struct Stamped {
+    pub at: u64
+    pub event: Event
+}
+
+/// The trace line for an event. A report's bytes are written in hex, as HID tools show them.
+pub fn Stamped.line(s: Stamped) -> str {
+    if s.event is .Report { id, len, words } {
+        let bytes: Vec<u8> = []
+        for i in 0..std.num.min(len.to_u64(), REPORT_KEEP) {
+            bytes.push(((words[i / 8] >> (8 * (i % 8))) & 0xFF).to_u8())
+        }
+        return "${s.at} Report id=$id length=$len bytes=${std.enc.hex_str(bytes)}"
+    }
+    "${s.at} ${s.event}"
+}
+
+/// The first bytes of a report, after its id, packed for `Event.Report`.
+pub fn pack_report(bytes: [u8]) -> [u64; 4] {
+    let words: [u64; 4] = [0, 0, 0, 0]
+    for i in 0..std.num.min(bytes.len(), REPORT_KEEP) {
+        words[i / 8] |= bytes[i].to_u64() << (8 * (i % 8))
+    }
+    words
+}

@@ -1,0 +1,138 @@
+/// Presses shortcuts on a Mac.
+namespace mickeys
+
+/// Virtual key codes of the left-hand modifier keys, with the event flags each one sets: the
+/// flag every app reads, and the one that says which side the key is on.
+const MAC_MODS: [(u8, u16, u64); 5] = [
+    (MOD_CTRL, 59, 0x0004_0001),
+    (MOD_ALT, 58, 0x0008_0020),
+    (MOD_SHIFT, 56, 0x0002_0002),
+    (MOD_WIN, 55, 0x0010_0008),
+    (MOD_FN, 63, FLAG_FN),
+]
+/// Set while Fn is down, and by every key that a small keyboard types with Fn.
+const FLAG_FN: u64 = 0x0080_0000
+/// Set by the arrow keys and the number pad.
+const FLAG_PAD: u64 = 0x0020_0000
+
+const HID_STATE: i32 = 1
+const SESSION_STATE: i32 = 0
+const FLAGS_CHANGED: u32 = 12
+/// How long a shortcut without a main key stays down. An instant press is too short for apps
+/// that watch for a modifier on its own.
+const LONE_MODIFIER_US: u32 = 24_000
+
+/// Virtual key codes for the letters A to Z, the digits 0 to 9, F1 to F20, and the number pad.
+const MAC_LETTERS: [u16; 26] = [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6]
+const MAC_DIGITS: [u16; 10] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25]
+const MAC_FUNCTION: [u16; 20] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+const MAC_PAD: [u16; 10] = [82, 83, 84, 85, 86, 87, 88, 89, 91, 92]
+
+/// The Mac's virtual key code for a Windows one, where both have the key.
+pub fn mac_key(vk: u8) -> Option<u16> {
+    let at = vk.to_u64()
+    if vk >= 0x41 && vk <= 0x5A { return .Some(MAC_LETTERS[at - 0x41]) }
+    if vk >= 0x30 && vk <= 0x39 { return .Some(MAC_DIGITS[at - 0x30]) }
+    if vk >= 0x70 && vk <= 0x83 { return .Some(MAC_FUNCTION[at - 0x70]) }
+    if vk >= 0x60 && vk <= 0x69 { return .Some(MAC_PAD[at - 0x60]) }
+    match vk {
+        0x08 => .Some(51)
+        0x09 => .Some(48)
+        0x0D => .Some(36)
+        0x1B => .Some(53)
+        0x20 => .Some(49)
+        0x21 => .Some(116)
+        0x22 => .Some(121)
+        0x23 => .Some(119)
+        0x24 => .Some(115)
+        0x25 => .Some(123)
+        0x26 => .Some(126)
+        0x27 => .Some(124)
+        0x28 => .Some(125)
+        0x2E => .Some(117)
+        0xBA => .Some(41)
+        0xBB => .Some(24)
+        0xBC => .Some(43)
+        0xBD => .Some(27)
+        0xBE => .Some(47)
+        0xBF => .Some(44)
+        0xC0 => .Some(50)
+        0xDB => .Some(33)
+        0xDC => .Some(42)
+        0xDD => .Some(30)
+        0xDE => .Some(39)
+        _ => .None
+    }
+}
+
+/// The flags a key sets on its own events, besides those of the modifiers held with it.
+priv fn own_flags(vk: u8) -> u64 {
+    if vk >= 0x25 && vk <= 0x28 { return FLAG_FN | FLAG_PAD }
+    if vk >= 0x60 && vk <= 0x69 { return FLAG_PAD }
+    if (vk >= 0x21 && vk <= 0x24) || vk == 0x2E || (vk >= 0x70 && vk <= 0x83) { return FLAG_FN }
+    0
+}
+
+/// One key going down or up. `modifier` keys are announced as a change of flags.
+@derive(Copy, Eq, Show)
+pub struct Stroke {
+    pub key: u16
+    pub down: bool
+    pub flags: u64
+    pub modifier: bool
+}
+
+/// The key events that press a shortcut in order, and those that release it in reverse.
+pub fn mac_strokes(s: Shortcut) -> (Vec<Stroke>, Vec<Stroke>) {
+    let press: Vec<Stroke> = []
+    let release: Vec<Stroke> = []
+    let flags: u64 = 0
+    for (bit, key, flag) in MAC_MODS {
+        if s.mods & bit != 0 {
+            flags |= flag
+            press.push(Stroke { key, down: true, flags, modifier: true })
+        }
+    }
+    if mac_key(s.vk) is .Some(key) {
+        let with = flags | own_flags(s.vk)
+        press.push(Stroke { key, down: true, flags: with, modifier: false })
+        release.push(Stroke { key, down: false, flags: with, modifier: false })
+    }
+    for i in 0..MAC_MODS.len() {
+        let (bit, key, flag) = MAC_MODS[MAC_MODS.len() - 1 - i]
+        if s.mods & bit != 0 {
+            flags = flags & (flag ^ 0xFFFF_FFFF_FFFF_FFFF)
+            release.push(Stroke { key, down: false, flags, modifier: true })
+        }
+    }
+    (press, release)
+}
+
+priv fn post_strokes(source: u64, strokes: Vec<Stroke>) needs { Mac } {
+    for stroke in strokes {
+        let event = Mac.key_event(source, stroke.key, stroke.down)
+        if event == 0 { continue }
+        if stroke.modifier { Mac.event_set_type(event, FLAGS_CHANGED) }
+        Mac.event_set_flags(event, stroke.flags)
+        Mac.event_post(0, event)
+        Mac.release(event)
+    }
+}
+
+/// Presses the shortcut, releases it, or both. False without the Accessibility permission,
+/// because macOS then drops the events without a word.
+pub fn mac_send(s: Shortcut, how: KeyMove) -> bool needs { Mac } {
+    if !Mac.may_post() { return false }
+    let source = Mac.event_source(HID_STATE)
+    let (down, up) = mac_strokes(s)
+    if how != .Up { post_strokes(source, down) }
+    if how == .Tap && s.vk == 0 {
+        let _ = Mac.sleep_us(LONE_MODIFIER_US)
+    }
+    if how != .Down { post_strokes(source, up) }
+    if source != 0 { Mac.release(source) }
+    true
+}
+
+/// Whether Fn is held down. The window's toolkit does not report that key.
+pub fn mac_fn_down() -> bool needs { Mac } { Mac.flags_now(SESSION_STATE) & FLAG_FN != 0 }

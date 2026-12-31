@@ -1,0 +1,38 @@
+namespace mickeys
+
+test "every key a Mac shortcut can name has a key code of its own" {
+    let seen: Vec<u16> = []
+    for code in 1..255u64 {
+        let vk = code.to_u8()
+        if key_label(vk, .MacOs).is_empty() { continue }
+        let key = mac_key(vk)
+        assert key is .Some(_)
+        if key is .Some(found) {
+            assert !seen.contains(found)
+            seen.push(found)
+        }
+    }
+    assert mac_key(0x5A) == .Some(6) && mac_key(0x48) == .Some(4) && mac_key(0x0D) == .Some(36)
+    assert mac_key(0) == .None
+}
+
+test "a Mac shortcut goes down modifiers first and comes up in reverse" {
+    let (down, up) = mac_strokes(Shortcut { mods: MOD_WIN | MOD_SHIFT, vk: 0x5A })
+    assert down.len() == 3 && up.len() == 3
+    assert down[0].key == 56 && down[1].key == 55 && down[2].key == 6
+    assert up[0].key == 6 && up[1].key == 55 && up[2].key == 56
+    // The key itself carries the flags of everything held, and nothing is held at the end.
+    assert down[2].flags == 0x0012_000A && !down[2].modifier && down[1].modifier
+    assert up[1].flags == 0x0002_0002 && up[2].flags == 0
+}
+
+test "Fn on its own is one change of flags down and one up" {
+    let (down, up) = mac_strokes(Shortcut { mods: MOD_FN })
+    assert down == [Stroke { key: 63, down: true, flags: 0x0080_0000, modifier: true }]
+    assert up == [Stroke { key: 63, down: false, flags: 0, modifier: true }]
+}
+
+test "arrow keys carry the flags a keyboard gives them" {
+    let (down, _) = mac_strokes(Shortcut { mods: MOD_CTRL, vk: 0x25 })
+    assert down[1].flags == 0x0004_0001 | 0x00A0_0000
+}

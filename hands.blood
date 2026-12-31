@@ -1,0 +1,76 @@
+/// Counts presses into gestures and presses the shortcut bound to each one.
+namespace mickeys
+
+/// What to do with a shortcut's keys: press and release them, or only one of the two.
+@derive(Copy, Eq)
+pub enum KeyMove {
+    Tap
+    Down
+    Up
+}
+
+@derive(Copy)
+pub struct Hands {
+    pub settings: Settings
+    pub presses: Presses = Presses {}
+    /// The shortcut each gesture is holding down.
+    pub held: [Option<Shortcut>; 3] = [.None, .None, .None]
+}
+
+/// Presses a shortcut's keys in order, releases them in reverse, or both. False when the system
+/// refused the keys.
+priv fn send_shortcut(s: Shortcut, how: KeyMove) -> bool needs { Win, Mac } {
+    if std.os.target() is .Windows { return win_send(s, how) }
+    if std.os.target() is .MacOs { return mac_send(s, how) }
+    false
+}
+
+pub fn Hands.release_all(mut h: Hands) needs { Win, Mac } {
+    for i in 0..GESTURE_COUNT {
+        if h.held[i] is .Some(shortcut) {
+            let _ = send_shortcut(shortcut, .Up)
+            h.held[i] = .None
+        }
+    }
+}
+
+/// Does what the settings say for one gesture.
+pub fn Hands.fire(mut h: Hands, gesture: u64) -> Outcome needs { Win, Mac } {
+    let binding = h.settings.bindings[gesture]
+    if h.held[gesture] is .Some(shortcut) {
+        let _ = send_shortcut(shortcut, .Up)
+        h.held[gesture] = .None
+        return .Released
+    }
+    if !binding.is_active() { return .Unbound }
+    if !binding.hold {
+        return if send_shortcut(binding.shortcut, .Tap) { .Sent } else { .Blocked }
+    }
+    if !send_shortcut(binding.shortcut, .Down) { return .Blocked }
+    h.held[gesture] = .Some(binding.shortcut)
+    .Held
+}
+
+/// Counts one press. Returns the gesture to act on now, if this press decided one.
+pub fn Hands.press(mut h: Hands, now: u64) -> Option<u64> {
+    let window = h.settings.window_ms
+    let most = h.settings.longest()
+    if h.settings.instant { return .Some(h.presses.step(now, window, most)) }
+    h.presses.click(now, window, most)
+}
+
+/// The gesture a run of presses made once its pause has passed.
+pub fn Hands.expire(mut h: Hands, now: u64) -> Option<u64> {
+    let done = h.presses.expire(now)
+    // When every press was acted on as it arrived, a run that ends has nothing left to do.
+    if h.settings.instant { .None } else { done }
+}
+
+/// Changes how presses are counted. A run counted the other way is dropped.
+pub fn Hands.set_pace(mut h: Hands, window_ms: u64, instant: bool) {
+    h.settings.window_ms = std.num.clamp(window_ms, WINDOW_MIN_MS, WINDOW_MAX_MS)
+    if instant != h.settings.instant {
+        h.settings.instant = instant
+        h.presses.reset()
+    }
+}

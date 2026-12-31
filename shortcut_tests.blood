@@ -14,20 +14,44 @@ test "a shortcut parses from its stored and displayed forms" {
 
 test "a shortcut is labelled in a fixed modifier order" {
     let s = Shortcut { mods: MOD_WIN | MOD_SHIFT | MOD_CTRL, vk: 0x53 }
-    assert s.label() == "Ctrl + Shift + Win + S"
-    assert s.to_text() == "ctrl+shift+win+s"
-    assert Shortcut { vk: 0x21 }.label() == "Page Up"
-    assert Shortcut { vk: 0x21 }.to_text() == "pageup"
-    assert Shortcut { mods: MOD_CTRL | MOD_WIN }.label() == "Ctrl + Win"
-    assert Shortcut { vk: 0x7B }.label() == "F12"
+    assert s.label_on(.Windows) == "Ctrl + Shift + Win + S"
+    assert s.to_text_on(.Windows) == "ctrl+shift+win+s"
+    assert Shortcut { vk: 0x21 }.label_on(.Windows) == "Page Up"
+    assert Shortcut { vk: 0x21 }.to_text_on(.Windows) == "pageup"
+    assert Shortcut { mods: MOD_CTRL | MOD_WIN }.label_on(.Windows) == "Ctrl + Win"
+    assert Shortcut { vk: 0x7B }.label_on(.Windows) == "F12"
+}
+
+test "a Mac shows its own names and symbols" {
+    let s = Shortcut { mods: MOD_WIN | MOD_SHIFT | MOD_CTRL | MOD_ALT, vk: 0x53 }
+    assert s.label_on(.MacOs) == "⌃ ⌥ ⇧ ⌘ S"
+    assert s.to_text_on(.MacOs) == "ctrl+option+shift+cmd+s"
+    assert Shortcut { vk: 0x0D }.label_on(.MacOs) == "Return"
+    assert Shortcut { vk: 0x08 }.label_on(.MacOs) == "Delete"
+    assert Shortcut { vk: 0x2E }.label_on(.MacOs) == "Forward Delete"
+    assert Shortcut.parse_on("cmd+z", .MacOs)? == Shortcut { mods: MOD_WIN, vk: 0x5A }
+    assert Shortcut.parse_on("enter", .MacOs)? == Shortcut { vk: 0x0D }
+    assert Shortcut.parse_on("backspace", .MacOs)? == Shortcut { vk: 0x08 }
+    assert Shortcut.parse_on("delete", .Windows)? == Shortcut { vk: 0x2E }
+}
+
+test "Fn is for Macs, and stands alone or with other modifiers" {
+    let lone = Shortcut { mods: MOD_FN }
+    assert Shortcut.parse_on("fn", .MacOs)? == lone
+    assert lone.is_valid_on(.MacOs) && !lone.is_valid_on(.Windows)
+    assert Shortcut { mods: MOD_FN | MOD_CTRL }.is_valid_on(.MacOs)
+    assert !Shortcut { mods: MOD_FN, vk: 0x41 }.is_valid_on(.MacOs)
 }
 
 test "every key this app can name survives a round trip through text" {
-    for code in 1..255u64 {
-        let vk = code.to_u8()
-        if key_label(vk).is_empty() { continue }
-        let s = Shortcut { mods: MOD_ALT, vk }
-        assert Shortcut.parse(s.to_text())? == s
+    let systems: [std.os.Os; 2] = [.Windows, .MacOs]
+    for os in systems {
+        for code in 1..255u64 {
+            let vk = code.to_u8()
+            if key_label(vk, os).is_empty() { continue }
+            let s = Shortcut { mods: MOD_ALT, vk }
+            assert Shortcut.parse_on(s.to_text_on(os), os)? == s
+        }
     }
 }
 

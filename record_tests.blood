@@ -1,17 +1,21 @@
 namespace mickeys
 
-test "the toolkit's modifier names map to the Windows keys" {
-    assert mods_from(ui.Mods { cmd: true }) == MOD_CTRL
-    assert mods_from(ui.Mods { opt: true }) == MOD_ALT
-    assert mods_from(ui.Mods { shift: true }) == MOD_SHIFT
-    assert mods_from(ui.Mods { ctrl: true }) == MOD_WIN
-    assert mods_from(ui.Mods { cmd: true, ctrl: true }) == MOD_CTRL | MOD_WIN
-    assert mods_from(ui.Mods {}) == 0
+test "the toolkit's modifier names map to each system's keys" {
+    assert mods_from_on(ui.Mods { cmd: true }, .Windows) == MOD_CTRL
+    assert mods_from_on(ui.Mods { opt: true }, .Windows) == MOD_ALT
+    assert mods_from_on(ui.Mods { shift: true }, .Windows) == MOD_SHIFT
+    assert mods_from_on(ui.Mods { ctrl: true }, .Windows) == MOD_WIN
+    assert mods_from_on(ui.Mods { cmd: true, ctrl: true }, .Windows) == MOD_CTRL | MOD_WIN
+    assert mods_from_on(ui.Mods { cmd: true }, .MacOs) == MOD_WIN
+    assert mods_from_on(ui.Mods { ctrl: true, opt: true }, .MacOs) == MOD_CTRL | MOD_ALT
+    assert mods_from_on(ui.Mods {}, .MacOs) == 0
 }
 
 test "recorded keys become shortcuts" {
-    assert shortcut_from_key(.Char { ch: 'z' }, ui.Mods { cmd: true }) == .Some(Shortcut { mods: MOD_CTRL, vk: 0x5A })
-    assert shortcut_from_key(.Char { ch: 'H' }, ui.Mods { ctrl: true }) == .Some(Shortcut { mods: MOD_WIN, vk: 0x48 })
+    let held = ui.Mods { cmd: true }
+    assert shortcut_from_key(.Char { ch: 'z' }, held) == .Some(Shortcut { mods: mods_from(held), vk: 0x5A })
+    let alt = ui.Mods { opt: true }
+    assert shortcut_from_key(.Char { ch: 'H' }, alt) == .Some(Shortcut { mods: MOD_ALT, vk: 0x48 })
     assert shortcut_from_key(.Enter, ui.Mods {}) == .Some(Shortcut { vk: 0x0D })
     assert shortcut_from_key(.F { n: 5 }, ui.Mods { shift: true }) == .Some(Shortcut { mods: MOD_SHIFT, vk: 0x74 })
     assert shortcut_from_key(.PageDown, ui.Mods {}) == .Some(Shortcut { vk: 0x22 })
@@ -31,9 +35,13 @@ test "every key the recorder produces can be named and sent" {
     for ch in 0x20..0x7Fu32 {
         let vk = char_vk(ch)
         assert vk != 0
-        assert Shortcut { vk }.is_valid()
+        assert Shortcut { vk }.is_valid_on(.Windows)
+        assert Shortcut { vk }.is_valid_on(.MacOs)
     }
     for n in 1..25u8 {
-        assert Shortcut { vk: key_vk(.F { n }) }.is_valid()
+        let shortcut = Shortcut { vk: key_vk(.F { n }) }
+        assert shortcut.is_valid_on(.Windows)
+        // Macs stop at F20.
+        assert shortcut.is_valid_on(.MacOs) == (n <= 20)
     }
 }

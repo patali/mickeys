@@ -240,26 +240,52 @@ pub fn mic_pixels(model: Model, size: u64, pose: Pose) -> Vec<u8> {
 
 /// The app's icon, as top-down RGBA pixels with straight alpha: the Mic Air's transmitter on a
 /// rounded tile. Paused, the tile is grey and the transmitter's light is out.
-pub fn icon_rgba(size: u64, on: bool) -> Vec<u8> {
+pub fn icon_rgba(size: u64, on: bool) -> Vec<u8> { tile_rgba(size, on, 0.44, 0.20, 0.325) }
+
+/// The icon on the tile that macOS icons share: smaller in its square, to leave room around it.
+pub fn mac_icon_rgba(size: u64) -> Vec<u8> { tile_rgba(size, true, 0.4023, 0.1807, 0.297) }
+
+/// `half` is half the tile's width, `corner` the radius of its corners and `body` the radius of
+/// the transmitter, for a square of 1.
+priv fn tile_rgba(size: u64, on: bool, half: f32, corner: f32, body: f32) -> Vec<u8> {
     let out: Vec<u8> = Vec.filled(size * size * 4, 0)
     let side = size.to_f32()
     let top = if on { TILE_ON_TOP } else { TILE_OFF_TOP }
     let bottom = if on { TILE_ON_BOTTOM } else { TILE_OFF_BOTTOM }
-    let r = side * 0.325
+    let r = side * body
     for row in 0..size {
         for col in 0..size {
             let dx = col.to_f32() + 0.5 - side * 0.5
             let dy = row.to_f32() + 0.5 - side * 0.5
-            let edge = to_tile(dx, dy, side * 0.44, side * 0.20)
+            let edge = to_tile(dx, dy, side * half, side * corner)
             let p = Px {}
             over(mut p, top, cover(edge))
-            atop(mut p, bottom, std.f32.clamp(0.5 + dy / (side * 0.88), 0.0, 1.0))
+            atop(mut p, bottom, std.f32.clamp(0.5 + dy / (side * (half * 2.0)), 0.0, 1.0))
             // A band of light just inside the tile's upper edge, gone by mid-height.
             let band = std.f32.clamp(1.0 - std.f32.abs(edge + side * 0.03) / (side * 0.022), 0.0, 1.0)
             atop(mut p, WHITE, band * std.f32.clamp(-dy / (side * 0.3), 0.0, 1.0) * 0.32)
             atop(mut p, BLACK, shadow(dx, dy, r) * 0.42)
             transmitter(mut p, .Air, dx, dy, r, Pose { lit: on })
             store(mut out, (row * size + col) * 4, p)
+        }
+    }
+    out
+}
+
+/// The icon for a Mac's menu bar, as RGBA pixels where only the coverage counts: the transmitter
+/// as a ring around its light. Paused, the light is a ring too.
+pub fn glyph_rgba(size: u64, on: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(size * size * 4, 0)
+    let side = size.to_f32()
+    let line = side * 0.075
+    for row in 0..size {
+        for col in 0..size {
+            let dx = col.to_f32() + 0.5 - side * 0.5
+            let dy = row.to_f32() + 0.5 - side * 0.5
+            let far = std.f32.sqrt(dx * dx + dy * dy)
+            let rim = cover(std.f32.abs(far - side * 0.38) - line * 0.5)
+            let light = if on { cover(far - side * 0.17) } else { cover(std.f32.abs(far - side * 0.14) - line * 0.5) }
+            out[(row * size + col) * 4 + 3] = std.f32.round(std.f32.clamp(rim + light, 0.0, 1.0) * 255.0).to_u8()
         }
     }
     out

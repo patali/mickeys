@@ -1,4 +1,4 @@
-/// The tray icon. It runs on its own thread, so its menu never holds up the input thread.
+/// The tray icon on Windows. It runs on its own thread, so its menu never holds up the input thread.
 namespace mickeys
 
 /// The hidden window that owns the icon. A second copy of the app finds it by this title.
@@ -23,6 +23,7 @@ const MENU_QUIT: i32 = 3
 
 /// The tray window's procedure. It keeps no state: it forwards what matters to the thread that
 /// owns the window as a thread message, which that thread's loop picks up.
+@target(os: "windows")
 @c_fn("mickeys_tray_proc")
 pub fn tray_proc(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> i64 needs { Win } {
     let forward = message == TRAY_CALLBACK || message == SHOW_WINDOW
@@ -176,7 +177,7 @@ pub fn run_tray(events: std.sync.Channel<Stamped>, thread: std.sync.Atomic<u32>)
 }
 
 /// Tells the tray thread whether the app is listening, which picks the icon and menu wording.
-pub fn push_tray_state(thread: u32, listening: bool) needs { Win } {
+pub fn win_push_tray(thread: u32, listening: bool) needs { Win } {
     let _ = Win.post_thread_message_w(thread, CMD_TRAY_STATE, if listening { 1 } else { 0 }, 0)
 }
 

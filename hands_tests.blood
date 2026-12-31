@@ -1,0 +1,29 @@
+namespace mickeys
+
+test "presses are counted the way the settings say" {
+    let h = Hands { settings: Settings.defaults() }
+    // Two presses are the longest gesture in use, so the second one decides at once.
+    assert h.press(1000) == .None
+    assert h.press(1900) == .Some(1)
+    assert h.press(5000) == .None
+    assert h.expire(5000 + WINDOW_DEFAULT_MS) == .Some(0)
+}
+
+test "acting on every press leaves nothing for the end of a run" {
+    let h = Hands { settings: Settings.defaults() }
+    h.set_pace(WINDOW_DEFAULT_MS, true)
+    assert h.press(1000) == .Some(0)
+    assert h.expire(1000 + WINDOW_DEFAULT_MS) == .None
+    // Changing how presses are counted drops a run that was counted the other way.
+    let _ = h.press(9000)
+    h.set_pace(WINDOW_DEFAULT_MS, false)
+    assert !h.presses.is_waiting()
+}
+
+test "a report is packed lowest byte first and cut to what the trace keeps" {
+    let bytes: Vec<u8> = []
+    for i in 0..40u8 { bytes.push(i) }
+    let words = pack_report(bytes)
+    assert words[0] == 0x0706_0504_0302_0100
+    assert words[3] == 0x1F1E_1D1C_1B1A_1918
+}

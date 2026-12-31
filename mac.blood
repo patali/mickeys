@@ -1,0 +1,156 @@
+/// The macOS calls this app makes: HID and event functions from the system's frameworks, and
+/// Objective-C messages for the few things only AppKit offers. References to system objects are
+/// plain `u64`, and 0 is nil.
+namespace mickeys
+
+/// `IOHIDDeviceOpen` options. A seized device's reports go to this app alone.
+pub const HID_SHARED: u32 = 0
+pub const HID_SEIZE: u32 = 1
+
+/// The two permissions, as `IOHIDCheckAccess` names them. System Settings calls the first one
+/// Accessibility and the second one Input Monitoring.
+pub const ACCESS_POST: u32 = 0
+pub const ACCESS_LISTEN: u32 = 1
+pub const ACCESS_GRANTED: u32 = 0
+pub const ACCESS_UNKNOWN: u32 = 2
+
+/// `NSApplicationDefined`, the kind of event that only wakes an event loop.
+const NS_APPLICATION_DEFINED: u64 = 15
+const UTF8: u64 = 4
+const UPTIME_CLOCK: u32 = 8
+
+/// `CFRunLoopSourceContext`, for a source with nothing but a function to call.
+@repr(C)
+pub struct RunLoopSource {
+    version: i64 = 0
+    info: u64 = 0
+    retain: u64 = 0
+    release: u64 = 0
+    describe: u64 = 0
+    equal: u64 = 0
+    hash: u64 = 0
+    schedule: u64 = 0
+    cancel: u64 = 0
+    perform: u64
+}
+
+@target(os: "macos")
+pub shareable extern service Mac {
+    fn clock_ns(clock: u32) -> u64 = "clock_gettime_nsec_np";
+    fn sleep_us(us: u32) -> i32 = "usleep";
+    fn alloc(count: u64, size: u64) -> u64 = "calloc";
+    fn free(block: u64) = "free";
+    fn retain(object: u64) -> u64 = "CFRetain";
+    fn release(object: u64) = "CFRelease";
+
+    fn hid_manager(allocator: u64, options: u32) -> u64 = "IOHIDManagerCreate";
+    fn hid_match(manager: u64, any_of: u64) = "IOHIDManagerSetDeviceMatchingMultiple";
+    fn hid_on_arrival(manager: u64, callback: std.ffi.CFn<fn(u64, i32, u64, u64)>, context: u64) = "IOHIDManagerRegisterDeviceMatchingCallback";
+    fn hid_on_removal(manager: u64, callback: std.ffi.CFn<fn(u64, i32, u64, u64)>, context: u64) = "IOHIDManagerRegisterDeviceRemovalCallback";
+    fn hid_schedule_manager(manager: u64, run_loop: u64, mode: u64) = "IOHIDManagerScheduleWithRunLoop";
+    fn hid_unschedule_manager(manager: u64, run_loop: u64, mode: u64) = "IOHIDManagerUnscheduleFromRunLoop";
+    fn hid_property(device: u64, key: u64) -> u64 = "IOHIDDeviceGetProperty";
+    fn hid_conforms(device: u64, page: u32, usage: u32) -> bool = "IOHIDDeviceConformsTo";
+    fn hid_open(device: u64, options: u32) -> i32 = "IOHIDDeviceOpen";
+    fn hid_close(device: u64, options: u32) -> i32 = "IOHIDDeviceClose";
+    /// `buffer` has to outlive the registration. Reports are written into it.
+    fn hid_on_report(
+        device: u64, buffer: u64, size: i64,
+        callback: std.ffi.CFn<fn(u64, i32, u64, u32, u32, [u8])>, context: u64,
+    ) = "IOHIDDeviceRegisterInputReportCallback";
+    fn hid_schedule(device: u64, run_loop: u64, mode: u64) = "IOHIDDeviceScheduleWithRunLoop";
+    fn hid_unschedule(device: u64, run_loop: u64, mode: u64) = "IOHIDDeviceUnscheduleFromRunLoop";
+    fn check_access(kind: u32) -> u32 = "IOHIDCheckAccess";
+    fn request_access(kind: u32) -> bool = "IOHIDRequestAccess";
+
+    fn run_loop() -> u64 = "CFRunLoopGetCurrent";
+    fn run_loop_run(mode: u64, seconds: f64, one_source: bool) -> i32 = "CFRunLoopRunInMode";
+    fn run_loop_stop(run_loop: u64) = "CFRunLoopStop";
+    fn run_loop_wake(run_loop: u64) = "CFRunLoopWakeUp";
+    fn source_create(allocator: u64, order: i64, context: RunLoopSource) -> u64 = "CFRunLoopSourceCreate";
+    fn source_add(run_loop: u64, source: u64, mode: u64) = "CFRunLoopAddSource";
+    fn source_signal(source: u64) = "CFRunLoopSourceSignal";
+    fn source_invalidate(source: u64) = "CFRunLoopSourceInvalidate";
+
+    fn may_post() -> bool = "CGPreflightPostEventAccess";
+    fn event_source(state: i32) -> u64 = "CGEventSourceCreate";
+    fn flags_now(state: i32) -> u64 = "CGEventSourceFlagsState";
+    fn key_event(source: u64, key: u16, down: bool) -> u64 = "CGEventCreateKeyboardEvent";
+    fn event_set_type(event: u64, kind: u32) = "CGEventSetType";
+    fn event_set_flags(event: u64, flags: u64) = "CGEventSetFlags";
+    fn event_post(tap: u32, event: u64) = "CGEventPost";
+
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush";
+    fn pool_pop(pool: u64) = "objc_autoreleasePoolPop";
+    fn class(name: std.ffi.CStr) -> u64 = "objc_getClass";
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName";
+    fn class_new(parent: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair";
+    fn class_register(class: u64) = "objc_registerClassPair";
+    fn class_method(class: u64, sel: u64, code: std.ffi.CFn<fn(u64, u64, u64)>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    /// A message, once for each shape of arguments and result this app needs.
+    fn send(to: u64, sel: u64) -> u64 = "objc_msgSend";
+    fn send_one(to: u64, sel: u64, a: u64) -> u64 = "objc_msgSend";
+    fn send_two(to: u64, sel: u64, a: u64, b: u64) -> u64 = "objc_msgSend";
+    fn send_three(to: u64, sel: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend";
+    fn send_flag(to: u64, sel: u64, on: bool) = "objc_msgSend";
+    fn send_length(to: u64, sel: u64, length: f64) -> u64 = "objc_msgSend";
+    fn send_size(to: u64, sel: u64, w: f64, h: f64) = "objc_msgSend";
+    fn send_bytes(to: u64, sel: u64, bytes: [u8]) -> u64 = "objc_msgSend";
+    fn send_text(to: u64, sel: u64, bytes: [u8], encoding: u64) -> u64 = "objc_msgSend";
+    fn ask_flag(to: u64, sel: u64) -> bool = "objc_msgSend";
+    fn ask_text(to: u64, sel: u64) -> Option<std.ffi.CStr> = "objc_msgSend";
+    fn send_event(
+        to: u64, sel: u64, kind: u64, x: f64, y: f64, flags: u64, at: f64, window: i64,
+        context: u64, subtype: i16, a: i64, b: i64,
+    ) -> u64 = "objc_msgSend";
+    fn post_event(to: u64, sel: u64, event: u64, first: bool) = "objc_msgSend";
+}
+
+/// This app's own functions, as the pointers macOS calls them through.
+@target(os: "macos")
+pub shareable extern service MacSym {
+    @c_symbol("mickeys_hid_arrived")
+    fn arrived() -> std.ffi.CFn<fn(u64, i32, u64, u64)>;
+    @c_symbol("mickeys_hid_left")
+    fn left() -> std.ffi.CFn<fn(u64, i32, u64, u64)>;
+    @c_symbol("mickeys_hid_report")
+    fn report() -> std.ffi.CFn<fn(u64, i32, u64, u32, u32, [u8])>;
+    @c_symbol("mickeys_orders")
+    fn orders() -> std.ffi.CFn<fn(u64)>;
+    @c_symbol("mickeys_menu_pick")
+    fn pick() -> std.ffi.CFn<fn(u64, u64, u64)>;
+}
+
+/// Milliseconds since the Mac started, not counting sleep.
+pub fn mac_now() -> u64 needs { Mac } { Mac.clock_ns(UPTIME_CLOCK) / 1_000_000 }
+
+/// An autoreleased `NSString`.
+pub fn ns_string(text: str) -> u64 needs { Mac } {
+    let made = Mac.send_text(
+        Mac.send(Mac.class(c"NSString"), Mac.sel(c"alloc")), Mac.sel(c"initWithBytes:length:encoding:"), text, UTF8,
+    )
+    Mac.send(made, Mac.sel(c"autorelease"))
+}
+
+/// An autoreleased `NSNumber`.
+pub fn ns_number(value: u64) -> u64 needs { Mac } {
+    Mac.send_one(Mac.class(c"NSNumber"), Mac.sel(c"numberWithUnsignedLongLong:"), value)
+}
+
+/// The app object. The window's toolkit makes it, so this is only for after it has.
+pub fn ns_app() -> u64 needs { Mac } {
+    Mac.send(Mac.class(c"NSApplication"), Mac.sel(c"sharedApplication"))
+}
+
+/// Wakes the window's event loop, from any thread. The event waits in the loop's queue, so a
+/// wake sent while the loop is busy is not lost.
+pub fn mac_wake() needs { Mac } {
+    let pool = Mac.pool_push()
+    let event = Mac.send_event(
+        Mac.class(c"NSEvent")
+        Mac.sel(c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:")
+        NS_APPLICATION_DEFINED, 0.0, 0.0, 0, 0.0, 0, 0, 0, 0, 0,
+    )
+    if event != 0 { Mac.post_event(ns_app(), Mac.sel(c"postEvent:atStart:"), event, false) }
+    Mac.pool_pop(pool)
+}
